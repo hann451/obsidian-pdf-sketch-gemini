@@ -936,6 +936,9 @@ class GoodNotesNotebookView extends TextFileView {
     this.lastAppendAt = 0;
     this.pinchStartDist = 0;
     this.pinchStartZoom = 1;
+    this.isPinching = false;
+    this.pinchRafId = null;
+    this.wheelZoomTimer = null;
     this.resizeObserver = null;
     this.selection = null;
     this.selBarEl = null;
@@ -1044,6 +1047,14 @@ class GoodNotesNotebookView extends TextFileView {
   }
 
   onClose() {
+    if (this.pinchRafId) {
+      cancelAnimationFrame(this.pinchRafId);
+      this.pinchRafId = null;
+    }
+    if (this.wheelZoomTimer) {
+      window.clearTimeout(this.wheelZoomTimer);
+      this.wheelZoomTimer = null;
+    }
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
@@ -1091,7 +1102,7 @@ class GoodNotesNotebookView extends TextFileView {
     this.zoomResetBtn = zoomResetBtn;
 
     const setZoom = (next) => {
-      this.zoomScale = Math.min(2.4, Math.max(0.6, Math.round(next * 100) / 100));
+      this.zoomScale = Math.min(3.2, Math.max(0.5, Math.round(next * 100) / 100));
       zoomResetBtn.setText(`${Math.round(this.zoomScale * 100)}%`);
       this.relayoutPages();
     };
@@ -1125,6 +1136,9 @@ class GoodNotesNotebookView extends TextFileView {
     let pullTracking = false;
     let pullStartY = 0;
     let pullReady = false;
+    let pinchOffsetCenterX = 0;
+    let pinchOffsetTopY = 0;
+    let pendingTouches = null;
 
     const resetPullUI = () => {
       pullTracking = false;
@@ -1134,19 +1148,57 @@ class GoodNotesNotebookView extends TextFileView {
       pullFooter.setText("↑ 下端から引き上げて新規ページを追加（タップでも追加）");
     };
 
+    const applyLiveScaleAtFocal = (nextZoom, midClientX, midClientY, baseZoom, baseOffsetX, baseOffsetTopY) => {
+      const ratio = nextZoom / Math.max(0.1, baseZoom);
+      this.zoomScale = Math.round(nextZoom * 1000) / 1000;
+      this.zoomResetBtn?.setText(`${Math.round(nextZoom * 100)}%`);
+
+      for (const entry of this.pageEls) {
+        if (entry._pinchBaseW && entry._pinchBaseH) {
+          entry.pageEl.style.width = `${Math.round(entry._pinchBaseW * ratio)}px`;
+          entry.pageEl.style.height = `${Math.round(entry._pinchBaseH * ratio)}px`;
+        }
+      }
+
+      const sr = scrollEl.getBoundingClientRect();
+      const curMidX = midClientX - sr.left;
+      const curMidY = midClientY - sr.top;
+      scrollEl.scrollLeft = Math.max(
+        0,
+        scrollEl.scrollWidth / 2 + baseOffsetX * ratio - curMidX
+      );
+      scrollEl.scrollTop = Math.max(0, 16 + baseOffsetTopY * ratio - curMidY);
+      this.positionSelectionBar();
+    };
+
     scrollEl.addEventListener(
       "touchstart",
       (e) => {
         if (e.touches.length === 2) {
-          this.pinchStartDist = Math.hypot(
-            e.touches[0].clientX - e.touches[1].clientX,
-            e.touches[0].clientY - e.touches[1].clientY
-          );
+          this.isPinching = true;
+          this.pinchStartDist =
+            Math.hypot(
+              e.touches[0].clientX - e.touches[1].clientX,
+              e.touches[0].clientY - e.touches[1].clientY
+            ) || 1;
           this.pinchStartZoom = this.zoomScale;
+
+          const midClientX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+          const midClientY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+          const listRect = this.pagesListEl.getBoundingClientRect();
+          pinchOffsetCenterX = midClientX - (listRect.left + listRect.width / 2);
+          pinchOffsetTopY = midClientY - listRect.top;
+
+          for (const entry of this.pageEls) {
+            entry._pinchBaseW =
+              entry.pageEl.clientWidth || entry._inkCssW || 600;
+            entry._pinchBaseH =
+              entry.pageEl.clientHeight || entry._inkCssH || 848;
+          }
           resetPullUI();
           return;
         }
-        if (e.touches.length !== 1) return;
+        if (e.touches.length !== 1 || this.isPinching) return;
         const t = e.touches[0];
         if (t.touchType === "stylus") return;
 
@@ -1164,17 +1216,36 @@ class GoodNotesNotebookView extends TextFileView {
     scrollEl.addEventListener(
       "touchmove",
       (e) => {
-        if (e.touches.length === 2 && this.pinchStartDist > 0) {
-          const dist = Math.hypot(
-            e.touches[0].clientX - e.touches[1].clientX,
-            e.touches[0].clientY - e.touches[1].clientY
+        if (this.isPinching && e.touches.length === 2 && this.pinchStartDist > 0) {
+          e.preventDefault();
+          const t0 = e.touches[0];
+          const t1 = e.touches[1];
+          const dist =
+            Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY) || 1;
+          const nextZoom = Math.min(
+            3.2,
+            Math.max(0.5, this.pinchStartZoom * (dist / this.pinchStartDist))
           );
-          const next = Math.min(
-            2.4,
-            Math.max(0.6, this.pinchStartZoom * (dist / this.pinchStartDist))
-          );
-          this.zoomScale = Math.round(next * 100) / 100;
-          this.zoomResetBtn?.setText(`${Math.round(this.zoomScale * 100)}%`);
+          pendingTouches = {
+            nextZoom,
+            midClientX: (t0.clientX + t1.clientX) / 2,
+            midClientY: (t0.clientY + t1.clientY) / 2,
+          };
+          if (!this.pinchRafId) {
+            this.pinchRafId = requestAnimationFrame(() => {
+              this.pinchRafId = null;
+              if (!pendingTouches || !this.isPinching) return;
+              const p = pendingTouches;
+              applyLiveScaleAtFocal(
+                p.nextZoom,
+                p.midClientX,
+                p.midClientY,
+                this.pinchStartZoom,
+                pinchOffsetCenterX,
+                pinchOffsetTopY
+              );
+            });
+          }
           return;
         }
         if (!pullTracking || e.touches.length !== 1) return;
@@ -1194,15 +1265,25 @@ class GoodNotesNotebookView extends TextFileView {
           }
         }
       },
-      { passive: true }
+      { passive: false }
     );
 
-    const onTouchFinish = () => {
-      if (this.pinchStartDist > 0) {
+    const onTouchFinish = async (e) => {
+      if (this.isPinching && e.touches.length < 2) {
+        this.isPinching = false;
         this.pinchStartDist = 0;
-        this.relayoutPages();
+        pendingTouches = null;
+        if (this.pinchRafId) {
+          cancelAnimationFrame(this.pinchRafId);
+          this.pinchRafId = null;
+        }
+        const savedLeft = scrollEl.scrollLeft;
+        const savedTop = scrollEl.scrollTop;
+        await this.relayoutPages();
+        scrollEl.scrollLeft = savedLeft;
+        scrollEl.scrollTop = savedTop;
       }
-      if (pullTracking) {
+      if (pullTracking && e.touches.length === 0) {
         const shouldAdd = pullReady;
         resetPullUI();
         if (shouldAdd) {
@@ -1213,6 +1294,36 @@ class GoodNotesNotebookView extends TextFileView {
 
     scrollEl.addEventListener("touchend", onTouchFinish, { passive: true });
     scrollEl.addEventListener("touchcancel", onTouchFinish, { passive: true });
+
+    scrollEl.addEventListener(
+      "wheel",
+      (e) => {
+        if (!e.ctrlKey && !e.metaKey) return;
+        e.preventDefault();
+        const listRect = this.pagesListEl.getBoundingClientRect();
+        const baseZoom = this.zoomScale;
+        const offX = e.clientX - (listRect.left + listRect.width / 2);
+        const offY = e.clientY - listRect.top;
+        for (const entry of this.pageEls) {
+          entry._pinchBaseW = entry.pageEl.clientWidth || entry._inkCssW || 600;
+          entry._pinchBaseH = entry.pageEl.clientHeight || entry._inkCssH || 848;
+        }
+        const factor = e.deltaY < 0 ? 1.08 : 0.92;
+        const nextZoom = Math.min(3.2, Math.max(0.5, baseZoom * factor));
+        applyLiveScaleAtFocal(nextZoom, e.clientX, e.clientY, baseZoom, offX, offY);
+
+        if (this.wheelZoomTimer) window.clearTimeout(this.wheelZoomTimer);
+        this.wheelZoomTimer = window.setTimeout(async () => {
+          this.wheelZoomTimer = null;
+          const sl = scrollEl.scrollLeft;
+          const st = scrollEl.scrollTop;
+          await this.relayoutPages();
+          scrollEl.scrollLeft = sl;
+          scrollEl.scrollTop = st;
+        }, 140);
+      },
+      { passive: false }
+    );
   }
 
   getVisiblePageIndex() {
@@ -1473,26 +1584,36 @@ class GoodNotesNotebookView extends TextFileView {
     }
   }
 
-  async renderPageImages(entry) {
+  renderPageImages(entry) {
     const ctx = entry.imgCanvas.getContext("2d");
     if (!ctx) return;
     const dpr = entry._inkDpr || window.devicePixelRatio || 1;
     const w = entry._inkCssW || entry.imgCanvas.clientWidth || 1;
     const h = entry._inkCssH || entry.imgCanvas.clientHeight || 1;
 
+    const images = entry.pageDef.images || [];
+    const missing = [];
+
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    const images = entry.pageDef.images || [];
     for (const imgObj of images) {
       const f = this.app.vault.getAbstractFileByPath(imgObj.path);
       if (!(f instanceof TFile)) continue;
-      try {
-        const el = await this.plugin.getTemplateImage(f);
-        if (el) {
-          ctx.drawImage(el, imgObj.x * w, imgObj.y * h, imgObj.w * w, imgObj.h * h);
+      const cached = this.plugin.getCachedTemplateImageSync(f);
+      if (cached) {
+        ctx.drawImage(cached, imgObj.x * w, imgObj.y * h, imgObj.w * w, imgObj.h * h);
+      } else {
+        missing.push(f);
+      }
+    }
+
+    if (missing.length > 0) {
+      return Promise.all(missing.map((f) => this.plugin.getTemplateImage(f).catch(() => null))).then(
+        () => {
+          this.renderPageImages(entry);
         }
-      } catch (_) {}
+      );
     }
   }
 
@@ -1866,7 +1987,7 @@ class GoodNotesNotebookView extends TextFileView {
     } else {
       canvas.style.pointerEvents = "auto";
       canvas.style.touchAction = this.plugin.directPencilOnly
-        ? "pan-x pan-y pinch-zoom"
+        ? "pan-x pan-y"
         : "none";
       canvas.addClass("is-writing");
     }
@@ -1952,18 +2073,23 @@ class GoodNotesNotebookView extends TextFileView {
       }
     };
 
+    canvas.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length >= 2 && dragSelMode) {
+          dragSelMode = null;
+          dragLastPt = null;
+          resizeStartBounds = null;
+          resizeSnapshot = null;
+          activePointerId = null;
+        }
+      },
+      { passive: true }
+    );
+
     canvas.addEventListener("pointerdown", (e) => {
       if (!this.plugin.directWriteMode) return;
-      if (this.plugin.directPencilOnly && e.pointerType !== "pen") return;
 
-      this.plugin.closeDockPopover();
-      e.preventDefault();
-      e.stopPropagation();
-      try {
-        canvas.setPointerCapture(e.pointerId);
-      } catch (_) {}
-
-      activePointerId = e.pointerId;
       const pt = getNormPos(e);
       const w = entry._inkCssW || canvas.clientWidth || 1;
       const h = entry._inkCssH || canvas.clientHeight || 1;
@@ -1975,13 +2101,21 @@ class GoodNotesNotebookView extends TextFileView {
           pt.x * w,
           pt.y * h
         );
-        if (hit === "move") {
-          dragSelMode = "move";
-          dragLastPt = pt;
-          this.pushUndo(entry.idx);
-          return;
-        }
         if (hit) {
+          this.plugin.closeDockPopover();
+          e.preventDefault();
+          e.stopPropagation();
+          try {
+            canvas.setPointerCapture(e.pointerId);
+          } catch (_) {}
+          activePointerId = e.pointerId;
+
+          if (hit === "move") {
+            dragSelMode = "move";
+            dragLastPt = pt;
+            this.pushUndo(entry.idx);
+            return;
+          }
           dragSelMode = hit;
           resizeStartBounds = { ...b };
           this.pushUndo(entry.idx);
@@ -2002,6 +2136,17 @@ class GoodNotesNotebookView extends TextFileView {
           return;
         }
       }
+
+      if (this.plugin.directPencilOnly && e.pointerType !== "pen") return;
+
+      this.plugin.closeDockPopover();
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch (_) {}
+
+      activePointerId = e.pointerId;
 
       if (this.plugin.directPenTool === "lasso") {
         this.clearSelectionUI();
@@ -2695,6 +2840,11 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         await this.insertImageIntoActiveMdHost(imgFile);
       }
     }
+  }
+
+  getCachedTemplateImageSync(tplFile) {
+    const cacheKey = `${tplFile.path}::${tplFile.stat.mtime}`;
+    return this.templateImageCache.get(cacheKey) || null;
   }
 
   async getTemplateImage(tplFile) {
@@ -3783,7 +3933,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
   }
 
-  async renderPdfPageImages(imgCanvas, images) {
+  renderPdfPageImages(imgCanvas, images) {
     if (!imgCanvas) return;
     const ctx = imgCanvas.getContext("2d");
     if (!ctx) return;
@@ -3794,15 +3944,24 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
+    const missing = [];
     for (const imgObj of images || []) {
       const f = this.app.vault.getAbstractFileByPath(imgObj.path);
       if (!(f instanceof TFile)) continue;
-      try {
-        const el = await this.pluginGetTemplateImageSafe(f);
-        if (el) {
-          ctx.drawImage(el, imgObj.x * w, imgObj.y * h, imgObj.w * w, imgObj.h * h);
+      const cached = this.getCachedTemplateImageSync(f);
+      if (cached) {
+        ctx.drawImage(cached, imgObj.x * w, imgObj.y * h, imgObj.w * w, imgObj.h * h);
+      } else {
+        missing.push(f);
+      }
+    }
+
+    if (missing.length > 0) {
+      return Promise.all(missing.map((f) => this.getTemplateImage(f).catch(() => null))).then(
+        () => {
+          this.renderPdfPageImages(imgCanvas, images);
         }
-      } catch (_) {}
+      );
     }
   }
 
@@ -4132,21 +4291,26 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
     };
 
+    canvas.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length >= 2 && dragMode) {
+          dragMode = null;
+          dragLastPt = null;
+          resizeStartBounds = null;
+          resizeSnapshot = null;
+          activePointerId = null;
+        }
+      },
+      { passive: true }
+    );
+
     canvas.addEventListener("pointerdown", (e) => {
       if (!this.directWriteMode) return;
-      if (this.directPencilOnly && e.pointerType !== "pen") return;
-
-      this.closeDockPopover();
-      e.preventDefault();
-      e.stopPropagation();
-      try {
-        canvas.setPointerCapture(e.pointerId);
-      } catch (_) {}
 
       const info = getPageInfo();
       if (!info) return;
 
-      activePointerId = e.pointerId;
       const pt = getNormPos(e);
       const w = canvas._cssW || canvas.clientWidth || 1;
       const h = canvas._cssH || canvas.clientHeight || 1;
@@ -4158,13 +4322,21 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           pt.x * w,
           pt.y * h
         );
-        if (hit === "move") {
-          dragMode = "move";
-          dragLastPt = pt;
-          this.pushPdfUndo(info.pdfFile.path, info.pageNumber, info.strokes, info.images);
-          return;
-        }
         if (hit) {
+          this.closeDockPopover();
+          e.preventDefault();
+          e.stopPropagation();
+          try {
+            canvas.setPointerCapture(e.pointerId);
+          } catch (_) {}
+          activePointerId = e.pointerId;
+
+          if (hit === "move") {
+            dragMode = "move";
+            dragLastPt = pt;
+            this.pushPdfUndo(info.pdfFile.path, info.pageNumber, info.strokes, info.images);
+            return;
+          }
           dragMode = hit;
           resizeStartBounds = { ...b };
           this.pushPdfUndo(info.pdfFile.path, info.pageNumber, info.strokes, info.images);
@@ -4185,6 +4357,17 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           return;
         }
       }
+
+      if (this.directPencilOnly && e.pointerType !== "pen") return;
+
+      this.closeDockPopover();
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch (_) {}
+
+      activePointerId = e.pointerId;
 
       clearCanvasSelection();
 
@@ -4675,26 +4858,34 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this.renderMdInkCanvas(canvas, inkData.strokes || []);
   }
 
-  async renderMdImages(imgCanvas, images) {
+  renderMdImages(imgCanvas, images) {
     if (!imgCanvas) return;
     const ctx = imgCanvas.getContext("2d");
     if (!ctx) return;
     const dpr = imgCanvas._dpr || 1;
     const w = imgCanvas._cssW || imgCanvas.clientWidth || 1;
-    const h = imgCanvas._cssH || imgCanvas.clientHeight || 1;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
+    ctx.clearRect(0, 0, w, imgCanvas._cssH || imgCanvas.clientHeight || 1);
 
+    const missing = [];
     for (const imgObj of images || []) {
       const f = this.app.vault.getAbstractFileByPath(imgObj.path);
       if (!(f instanceof TFile)) continue;
-      try {
-        const el = await this.getTemplateImage(f);
-        if (el) {
-          ctx.drawImage(el, imgObj.x * w, imgObj.yPx, imgObj.w * w, imgObj.hPx);
+      const cached = this.getCachedTemplateImageSync(f);
+      if (cached) {
+        ctx.drawImage(cached, imgObj.x * w, imgObj.yPx, imgObj.w * w, imgObj.hPx);
+      } else {
+        missing.push(f);
+      }
+    }
+
+    if (missing.length > 0) {
+      return Promise.all(missing.map((f) => this.getTemplateImage(f).catch(() => null))).then(
+        () => {
+          this.renderMdImages(imgCanvas, images);
         }
-      } catch (_) {}
+      );
     }
   }
 
@@ -5007,21 +5198,26 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
     };
 
+    canvas.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length >= 2 && dragMode) {
+          dragMode = null;
+          dragLastPt = null;
+          resizeStartBounds = null;
+          resizeSnapshot = null;
+          activePointerId = null;
+        }
+      },
+      { passive: true }
+    );
+
     canvas.addEventListener("pointerdown", (e) => {
       if (!this.directWriteMode) return;
-      if (this.directPencilOnly && e.pointerType !== "pen") return;
-
-      this.closeDockPopover();
-      e.preventDefault();
-      e.stopPropagation();
-      try {
-        canvas.setPointerCapture(e.pointerId);
-      } catch (_) {}
 
       const info = getMdInfo();
       if (!info) return;
 
-      activePointerId = e.pointerId;
       const pt = getPos(e);
       const w = canvas._cssW || canvas.clientWidth || 1;
 
@@ -5032,13 +5228,21 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           pt.x * w,
           pt.yPx
         );
-        if (hit === "move") {
-          dragMode = "move";
-          dragLastPt = pt;
-          this.pushMdUndo(info.mdFile.path, info.strokes, info.images);
-          return;
-        }
         if (hit) {
+          this.closeDockPopover();
+          e.preventDefault();
+          e.stopPropagation();
+          try {
+            canvas.setPointerCapture(e.pointerId);
+          } catch (_) {}
+          activePointerId = e.pointerId;
+
+          if (hit === "move") {
+            dragMode = "move";
+            dragLastPt = pt;
+            this.pushMdUndo(info.mdFile.path, info.strokes, info.images);
+            return;
+          }
           dragMode = hit;
           resizeStartBounds = { ...b };
           this.pushMdUndo(info.mdFile.path, info.strokes, info.images);
@@ -5059,6 +5263,17 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           return;
         }
       }
+
+      if (this.directPencilOnly && e.pointerType !== "pen") return;
+
+      this.closeDockPopover();
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch (_) {}
+
+      activePointerId = e.pointerId;
 
       clearMdSelection();
 
