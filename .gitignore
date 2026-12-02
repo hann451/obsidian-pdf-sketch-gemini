@@ -1,0 +1,17 @@
+# Obsidian plugin user settings & secrets (contains Gemini API key!)
+data.json
+
+# Environment variables & secret keys
+.env
+.env.*
+*.key
+*.pem
+
+# Dependencies & build cache (for future TypeScript/esbuild setup)
+node_modules/
+npm-debug.log*
+
+# OS generated files
+.DS_Store
+Thumbs.db
+desktop.ini

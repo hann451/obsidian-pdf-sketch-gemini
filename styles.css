@@ -1,0 +1,315 @@
+/* ===== 右側フローティング・ショートカットドック ===== */
+.pdf-sketch-dock {
+  position: fixed;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 9000;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pdf-sketch-dock-main,
+.pdf-sketch-dock-subbar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 14px;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.22);
+}
+
+.pdf-sketch-dock-subbar {
+  display: none;
+}
+
+.pdf-sketch-dock-subbar.is-open {
+  display: flex;
+}
+
+.pdf-sketch-dock.is-collapsed .pdf-sketch-dock-subbar,
+.pdf-sketch-dock.is-collapsed .pdf-sketch-dock-btn:not(.pdf-sketch-dock-collapse) {
+  display: none;
+}
+
+.pdf-sketch-dock-btn {
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border-radius: 10px;
+  font-size: 17px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.pdf-sketch-dock-collapse {
+  height: 28px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.pdf-sketch-dock-btn.is-dimmed {
+  opacity: 0.45;
+}
+
+.pdf-sketch-dock-btn.is-active,
+.pdf-sketch-dock-subbtn.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.pdf-sketch-dock-subbtn {
+  width: 36px;
+  height: 34px;
+  padding: 0;
+  border-radius: 8px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.pdf-sketch-color-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25);
+  display: inline-block;
+}
+
+/* ===== PDF直接書き込みレイヤー ===== */
+.pdf-direct-ink-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 20;
+  pointer-events: none;
+}
+
+.pdf-direct-ink-canvas.is-writing {
+  cursor: crosshair;
+}
+
+/* ===== 範囲選択オーバーレイ ===== */
+.pdf-sketch-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(0, 0, 0, 0.15);
+  touch-action: none;
+}
+
+.pdf-sketch-selection-box {
+  position: fixed;
+  display: none;
+  border: 2px dashed var(--interactive-accent);
+  background: rgba(100, 150, 255, 0.18);
+  pointer-events: none;
+}
+
+.pdf-sketch-hint {
+  position: fixed;
+  top: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  padding: 8px 16px;
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+  font-size: 13px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+/* ===== 無限ホワイトボード・AIポップアップ ===== */
+.pdf-sketch-popup {
+  position: fixed;
+  z-index: 10000;
+  max-height: 88vh;
+  overflow-y: auto;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 12px;
+  padding: 14px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-direction: column;
+}
+
+.pdf-sketch-popup.is-expanded {
+  inset: 3vh 3vw !important;
+  width: auto !important;
+  max-height: 94vh;
+}
+
+@media (max-width: 699px) {
+  .pdf-sketch-popup:not(.is-expanded) {
+    left: 10px !important;
+    right: 10px !important;
+    bottom: 10px !important;
+    top: auto !important;
+    width: auto !important;
+    max-height: 82vh;
+  }
+}
+
+.pdf-sketch-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  gap: 8px;
+}
+
+.pdf-sketch-header-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.pdf-sketch-title {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pdf-sketch-close {
+  padding: 2px 10px;
+}
+
+.pdf-sketch-preview img {
+  max-height: 100px;
+  width: auto;
+  max-width: 100%;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  display: block;
+  margin-bottom: 8px;
+}
+
+.pdf-sketch-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.pdf-sketch-toolbar button {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.pdf-sketch-toolbar button.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.pdf-sketch-pen-only {
+  margin-left: auto;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pdf-sketch-board-wrap {
+  position: relative;
+  height: 260px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #ffffff;
+  margin-bottom: 8px;
+  flex-shrink: 0;
+}
+
+.pdf-sketch-popup.is-expanded .pdf-sketch-board-wrap {
+  height: 48vh;
+}
+
+.pdf-sketch-canvas {
+  display: block;
+  touch-action: none;
+}
+
+.pdf-sketch-zoom-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  background: rgba(255, 255, 255, 0.85);
+  color: #444;
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid #d0d7de;
+  pointer-events: none;
+}
+
+.pdf-sketch-context-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  flex-wrap: wrap;
+}
+
+.pdf-sketch-context-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.pdf-sketch-cache-badge {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.pdf-sketch-input {
+  width: 100%;
+  margin-bottom: 8px;
+}
+
+.pdf-sketch-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pdf-sketch-status {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.pdf-sketch-status.is-error {
+  background: rgba(217, 48, 37, 0.14);
+  color: var(--text-error);
+}
+
+.pdf-sketch-answer {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--background-modifier-border);
+  font-size: 14px;
+  line-height: 1.6;
+}
