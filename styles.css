@@ -313,3 +313,161 @@
   font-size: 14px;
   line-height: 1.6;
 }
+
+/* ===== GoodNotes風 手書きノートビュー (.handnote) ===== */
+.gnote-view-content {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 0 !important;
+  overflow: hidden;
+  background: var(--background-secondary);
+}
+
+.gnote-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--background-primary);
+  border-bottom: 1px solid var(--background-modifier-border);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.gnote-topbar-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 13px;
+  min-width: 0;
+}
+
+.gnote-page-count-badge {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: var(--background-secondary);
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+}
+
+.gnote-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.gnote-topbar-actions button {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.gnote-scroll-container {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 16px 12px 44px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+}
+
+.gnote-pages-list {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+}
+
+.gnote-page {
+  position: relative;
+  background: #ffffff;
+  border-radius: 6px;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.16);
+  overflow: hidden;
+  flex-shrink: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.gnote-page-badge {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 3;
+  font-size: 11px;
+  color: #555;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid #d8dee6;
+  border-radius: 999px;
+  padding: 1px 8px;
+  pointer-events: none;
+}
+
+.gnote-bg-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.gnote-ink-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2;
+}
+
+.gnote-ink-canvas.is-writing {
+  cursor: crosshair;
+}
+
+.gnote-pull-footer {
+  margin-top: 4px;
+  padding: 12px 22px;
+  border-radius: 999px;
+  background: var(--background-primary);
+  border: 1px dashed var(--background-modifier-border);
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: transform 0.15s ease, background 0.15s ease, color 0.15s ease,
+    border-color 0.15s ease;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.gnote-pull-footer.is-ready {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border-style: solid;
+  border-color: var(--interactive-accent);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+}
+
+/* ===== 通常 Markdown ノート (.md) 直接書き込みレイヤー ===== */
+.pdf-sketch-md-host {
+  position: relative;
+}
+
+.md-direct-ink-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 15;
+  pointer-events: none;
+}
+
+.md-direct-ink-canvas.is-writing {
+  cursor: crosshair;
+}
