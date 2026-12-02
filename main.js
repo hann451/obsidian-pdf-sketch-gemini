@@ -20,6 +20,33 @@ const HANDNOTE_EXT = "handnote";
 const TEMPLATE_EXTENSIONS = ["pdf", "png", "jpg", "jpeg", "webp", "svg"];
 const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "svg", "gif"];
 
+const DEFAULT_COLOR_SETS = [
+  {
+    id: "standard",
+    name: "標準セット",
+    colors: ["#111111", "#d93025", "#1a73e8", "#188038", "#e37400", "#8430ce"],
+  },
+  {
+    id: "lecture",
+    name: "講義・論文用",
+    colors: ["#1f2937", "#b91c1c", "#1d4ed8", "#047857", "#b45309", "#6d28d9"],
+  },
+  {
+    id: "pastel",
+    name: "暗記・パステル",
+    colors: ["#f97316", "#ec4899", "#10b981", "#06b6d4", "#8b5cf6", "#64748b"],
+  },
+];
+
+const DEFAULT_HIGHLIGHT_COLORS = [
+  "#facc15",
+  "#f472b6",
+  "#4ade80",
+  "#38bdf8",
+  "#fb923c",
+  "#c084fc",
+];
+
 const DEFAULT_SETTINGS = {
   apiKey: "",
   model: "gemini-3.5-flash-lite",
@@ -27,35 +54,19 @@ const DEFAULT_SETTINGS = {
   a4NoteFolder: "A4 Notes",
   templateFolder: "PDF Templates",
   customTemplatePaths: [],
+  penColorSets: DEFAULT_COLOR_SETS,
+  activePenColorSetId: "standard",
+  highlightColors: DEFAULT_HIGHLIGHT_COLORS,
   includeFullPdfByDefault: true,
   uploadedPdfCache: {},
 };
 
-const PRESET_PEN_COLORS = [
-  { label: "黒", value: "#111111" },
-  { label: "濃紺", value: "#1e3a8a" },
-  { label: "青", value: "#1a73e8" },
-  { label: "赤", value: "#d93025" },
-  { label: "緑", value: "#188038" },
-  { label: "橙", value: "#e37400" },
-  { label: "紫", value: "#8430ce" },
-];
-
-const PRESET_HIGHLIGHT_COLORS = [
-  { label: "黄", value: "#facc15" },
-  { label: "桃", value: "#f472b6" },
-  { label: "緑", value: "#4ade80" },
-  { label: "水", value: "#38bdf8" },
-  { label: "橙", value: "#fb923c" },
-  { label: "紫", value: "#c084fc" },
-  { label: "レモン", value: "#fde047" },
-];
-
 const SVG_FALLBACKS = {
   "chevron-right": '<polyline points="9 18 15 12 9 6"/>',
   "chevron-left": '<polyline points="15 18 9 12 15 6"/>',
+  "edit-3": '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  "book-open": '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
   crop: '<path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/>',
-  "pen-tool": '<path d="m12 19 7-7 3 3-7 7-3-3z"/><path d="m18 13-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="m2 2 7.586 7.586"/><circle cx="11" cy="11" r="2"/>',
   "image-plus": '<path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7"/><line x1="16" x2="22" y1="5" y2="5"/><line x1="19" x2="19" y1="2" y2="8"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
   "file-plus-2": '<path d="M4 22h14a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M3 15h6"/><path d="M6 12v6"/>',
   pen: '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
@@ -66,13 +77,13 @@ const SVG_FALLBACKS = {
   lasso: '<path d="M7 22a5 5 0 0 1-2-4"/><path d="M3.3 14A6.8 6.8 0 0 1 2 10c0-4.4 4.5-8 10-8s10 3.6 10 8-4.5 8-10 8a12 12 0 0 1-5-1"/><path d="M5 18a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/>',
   "undo-2": '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11"/>',
   "redo-2": '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5v0A5.5 5.5 0 0 0 9.5 20H13"/>',
-  hand: '<path d="M18 11V6a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v0"/><path d="M14 10V4a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v2"/><path d="M10 10.5V6a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>',
   "trash-2": '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
+  x: '<line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/>',
 };
 
 function setIconWithFallback(el, iconName, size = 16) {
   el.empty();
-  if (iconName !== "dashed" && iconName !== "lasso" && iconName !== "eraser") {
+  if (!["dashed", "lasso", "eraser"].includes(iconName)) {
     try {
       setIcon(el, iconName);
     } catch (_) {}
@@ -170,10 +181,7 @@ function createFolderPickerSetting(
     cls: "pdf-sketch-folder-create-input",
     attr: { placeholder: "新規フォルダ名（例: Lectures/Math）" },
   });
-  const createBtn = creatorRow.createEl("button", {
-    text: "作成",
-    cls: "mod-cta",
-  });
+  const createBtn = creatorRow.createEl("button", { text: "作成", cls: "mod-cta" });
   const cancelBtn = creatorRow.createEl("button", { text: "戻る" });
 
   const submitNewFolder = async () => {
@@ -219,9 +227,7 @@ function createFolderPickerSetting(
     if (selectEl) selectEl.value = current;
   };
 
-  return {
-    getValue: () => current,
-  };
+  return { getValue: () => current };
 }
 
 function createCompactFolderBar(
@@ -299,13 +305,11 @@ function createCompactFolderBar(
     inlineRow.style.display = "none";
   };
 
-  return {
-    getValue: () => current,
-  };
+  return { getValue: () => current };
 }
 
 // ===========================================================================
-// 共通ジオメトリ・消しゴム・投げ縄・ホールド直線化ヘルパー
+// ジオメトリ・消しゴム（ストローク/部分）・投げ縄・4隅リサイズ・直線整形
 // ===========================================================================
 
 function distToSegmentSq(px, py, ax, ay, bx, by) {
@@ -349,6 +353,81 @@ function hitTestStrokeSegments(points, px, py, radius, scaleX = 1, scaleY = 1) {
     }
   }
   return false;
+}
+
+function applyEraserToStrokes(
+  strokes,
+  px,
+  py,
+  radiusPx,
+  scaleX,
+  scaleY,
+  { mode = "stroke", highlighterOnly = false } = {}
+) {
+  let changed = false;
+  const next = [];
+  const rSq = radiusPx * radiusPx;
+  const cx = px * scaleX;
+  const cy = py * scaleY;
+
+  for (const s of strokes) {
+    const isHL = s.penStyle === "highlighter" || s.tool === "highlighter";
+    if (highlighterOnly && !isHL) {
+      next.push(s);
+      continue;
+    }
+
+    if (!hitTestStrokeSegments(s.points, px, py, radiusPx, scaleX, scaleY)) {
+      next.push(s);
+      continue;
+    }
+
+    changed = true;
+    if (mode !== "partial") {
+      continue; // ストローク丸ごと消去
+    }
+
+    // 部分消しゴム：線分を高密度補間して半径内の点だけ除外し分割
+    const pts = s.points || [];
+    const usesYPx = pts.length > 0 && "yPx" in pts[0];
+    const dense = [];
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const ayVal = a.y ?? a.yPx ?? 0;
+      dense.push(a);
+      if (i < pts.length - 1) {
+        const b = pts[i + 1];
+        const byVal = b.y ?? b.yPx ?? 0;
+        const distPx = Math.hypot((b.x - a.x) * scaleX, (byVal - ayVal) * scaleY);
+        const steps = Math.min(80, Math.floor(distPx / 3.5));
+        for (let k = 1; k <= steps; k++) {
+          const t = k / (steps + 1);
+          const nx = a.x + (b.x - a.x) * t;
+          const ny = ayVal + (byVal - ayVal) * t;
+          const np = typeof a.p === "number" ? a.p : 0.5;
+          dense.push(usesYPx ? { x: nx, yPx: ny, p: np } : { x: nx, y: ny, p: np });
+        }
+      }
+    }
+
+    let currentRun = [];
+    for (const p of dense) {
+      const pyVal = p.y ?? p.yPx ?? 0;
+      const dx = p.x * scaleX - cx;
+      const dy = pyVal * scaleY - cy;
+      if (dx * dx + dy * dy > rSq) {
+        currentRun.push(p);
+      } else if (currentRun.length > 0) {
+        next.push({ ...s, points: currentRun });
+        currentRun = [];
+      }
+    }
+    if (currentRun.length > 0) {
+      next.push({ ...s, points: currentRun });
+    }
+  }
+
+  return { strokes: next, changed };
 }
 
 function pointInPolygon(px, py, poly) {
@@ -401,10 +480,7 @@ function snapStraightEndpoint(startPt, endPt, scaleX = 1, scaleY = 1, snapDeg = 
   const endYVal = endPt.y ?? endPt.yPx ?? 0;
   const dxPx = (endPt.x - startPt.x) * scaleX;
   const dyPx = (endYVal - startYVal) * scaleY;
-  const dist = Math.hypot(dxPx, dyPx);
-  if (dist < 1) {
-    return { ...endPt };
-  }
+  if (Math.hypot(dxPx, dyPx) < 1) return { ...endPt };
 
   const deg = (Math.atan2(dyPx, dxPx) * 180) / Math.PI;
   const absDeg = Math.abs(deg);
@@ -489,7 +565,6 @@ function createHoldStraightener({
       if (straightened) {
         return { straightened: true, startPt, currentPt };
       }
-
       if (Math.hypot(clientX - anchorClientX, clientY - anchorClientY) > jitterPx) {
         anchorClientX = clientX;
         anchorClientY = clientY;
@@ -507,9 +582,6 @@ function createHoldStraightener({
   };
 }
 
-/**
- * ストローク共通描画ヘルパー（ボールペン・万年筆筆圧・蛍光・点線対応）
- */
 function drawStrokePathCommon(ctx, stroke, mapX, mapY, lineWidthPx, showEndpointHandle = false) {
   const pts = stroke.points;
   if (!pts || !pts.length) return;
@@ -541,7 +613,6 @@ function drawStrokePathCommon(ctx, stroke, mapX, mapY, lineWidthPx, showEndpoint
     return;
   }
 
-  // 万年筆モード（筆圧による強弱表現、直線整形時は均一）
   if (style === "fountain" && !stroke._straightened && pts.length > 2) {
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i];
@@ -603,25 +674,233 @@ function drawLassoOverlay(ctx, lassoPts, mapX, mapY) {
   ctx.restore();
 }
 
-function drawSelectionRectAndHandle(ctx, boxCss) {
+function drawSelectionRectAndHandles(ctx, boxCss) {
   if (!boxCss) return;
   ctx.save();
   ctx.strokeStyle = "#1a73e8";
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1.6;
   ctx.setLineDash([5, 4]);
   ctx.strokeRect(boxCss.x, boxCss.y, boxCss.w, boxCss.h);
 
+  const corners = [
+    { x: boxCss.x, y: boxCss.y },
+    { x: boxCss.x + boxCss.w, y: boxCss.y },
+    { x: boxCss.x, y: boxCss.y + boxCss.h },
+    { x: boxCss.x + boxCss.w, y: boxCss.y + boxCss.h },
+  ];
   ctx.setLineDash([]);
   ctx.fillStyle = "#ffffff";
   ctx.strokeStyle = "#1a73e8";
   ctx.lineWidth = 2;
-  const hx = boxCss.x + boxCss.w;
-  const hy = boxCss.y + boxCss.h;
-  ctx.beginPath();
-  ctx.arc(hx, hy, 7, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
+  for (const c of corners) {
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
   ctx.restore();
+}
+
+function hitTestSelectionBox(boxCss, xPx, yPx) {
+  if (!boxCss) return null;
+  const handles = [
+    { name: "nw", x: boxCss.x, y: boxCss.y },
+    { name: "ne", x: boxCss.x + boxCss.w, y: boxCss.y },
+    { name: "sw", x: boxCss.x, y: boxCss.y + boxCss.h },
+    { name: "se", x: boxCss.x + boxCss.w, y: boxCss.y + boxCss.h },
+  ];
+  for (const h of handles) {
+    if (Math.hypot(xPx - h.x, yPx - h.y) <= 22) return h.name;
+  }
+  if (
+    xPx >= boxCss.x &&
+    xPx <= boxCss.x + boxCss.w &&
+    yPx >= boxCss.y &&
+    yPx <= boxCss.y + boxCss.h
+  ) {
+    return "move";
+  }
+  return null;
+}
+
+function scaleBoundsWithHandle(startBounds, handle, ptX, ptY, minW, minH) {
+  const b = startBounds;
+  let anchorX = b.minX;
+  let anchorY = b.minY;
+  let newMinX = b.minX;
+  let newMaxX = b.maxX;
+  let newMinY = b.minY;
+  let newMaxY = b.maxY;
+
+  if (handle === "se") {
+    anchorX = b.minX;
+    anchorY = b.minY;
+    newMaxX = Math.max(b.minX + minW, ptX);
+    newMaxY = Math.max(b.minY + minH, ptY);
+  } else if (handle === "nw") {
+    anchorX = b.maxX;
+    anchorY = b.maxY;
+    newMinX = Math.min(b.maxX - minW, ptX);
+    newMinY = Math.min(b.maxY - minH, ptY);
+  } else if (handle === "ne") {
+    anchorX = b.minX;
+    anchorY = b.maxY;
+    newMaxX = Math.max(b.minX + minW, ptX);
+    newMinY = Math.min(b.maxY - minH, ptY);
+  } else if (handle === "sw") {
+    anchorX = b.maxX;
+    anchorY = b.minY;
+    newMinX = Math.min(b.maxX - minW, ptX);
+    newMaxY = Math.max(b.minY + minH, ptY);
+  }
+
+  const oldW = Math.max(1e-5, b.maxX - b.minX);
+  const oldH = Math.max(1e-5, b.maxY - b.minY);
+  const fx = (newMaxX - newMinX) / oldW;
+  const fy = (newMaxY - newMinY) / oldH;
+
+  return {
+    anchorX,
+    anchorY,
+    fx,
+    fy,
+    nextBounds: { minX: newMinX, minY: newMinY, maxX: newMaxX, maxY: newMaxY },
+  };
+}
+
+/**
+ * GoodNotes風 選択コンテキストメニュー（サイズ変更・色変更・コピー・切り取り・複製・削除）
+ */
+function createGoodNotesSelectionBar(
+  parentEl,
+  {
+    plugin,
+    hasStrokes,
+    hasImages,
+    onScaleFactor,
+    onStrokeWidthFactor,
+    onRecolor,
+    onCopy,
+    onCut,
+    onDuplicate,
+    onDelete,
+    onClose,
+  }
+) {
+  const bar = parentEl.createDiv({ cls: "gnote-selection-bar" });
+  bar.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+  const mainRow = bar.createDiv({ cls: "gnote-sel-main-row" });
+  const subRow = bar.createDiv({ cls: "gnote-sel-sub-row" });
+  subRow.style.display = "none";
+
+  let activePanel = null;
+  const togglePanel = (name, builder) => {
+    if (activePanel === name) {
+      activePanel = null;
+      subRow.style.display = "none";
+      subRow.empty();
+      return;
+    }
+    activePanel = name;
+    subRow.empty();
+    subRow.style.display = "flex";
+    builder(subRow);
+  };
+
+  const sizeBtn = mainRow.createEl("button", { text: "サイズ" });
+  sizeBtn.onclick = () =>
+    togglePanel("size", (container) => {
+      let currentScale = 1.0;
+      let lastApplied = 1.0;
+
+      const label = container.createSpan({
+        cls: "gnote-sel-sub-label",
+        text: "大きさ 100%",
+      });
+
+      const minusBtn = container.createEl("button", { text: "−縮小" });
+      const slider = container.createEl("input", {
+        type: "range",
+        cls: "gnote-sel-slider",
+        attr: { min: "0.4", max: "2.2", step: "0.05" },
+      });
+      slider.value = "1.0";
+      const plusBtn = container.createEl("button", { text: "＋拡大" });
+
+      const apply = (nextScale) => {
+        currentScale = Math.min(2.2, Math.max(0.4, nextScale));
+        const deltaFactor = currentScale / lastApplied;
+        lastApplied = currentScale;
+        slider.value = String(currentScale);
+        label.setText(`大きさ ${Math.round(currentScale * 100)}%`);
+        onScaleFactor(deltaFactor);
+      };
+
+      minusBtn.onclick = () => apply(currentScale - 0.15);
+      plusBtn.onclick = () => apply(currentScale + 0.15);
+      slider.oninput = () => apply(parseFloat(slider.value) || 1.0);
+
+      if (hasStrokes && typeof onStrokeWidthFactor === "function") {
+        container.createEl("button", { text: "線細く" }).onclick = () =>
+          onStrokeWidthFactor(0.8);
+        container.createEl("button", { text: "線太く" }).onclick = () =>
+          onStrokeWidthFactor(1.25);
+      }
+    });
+
+  if (hasStrokes && typeof onRecolor === "function") {
+    const colorBtn = mainRow.createEl("button", { text: "カラー" });
+    colorBtn.onclick = () =>
+      togglePanel("color", (container) => {
+        const colors = plugin.getActiveColorSet().colors;
+        colors.forEach((c) => {
+          const sw = container.createEl("button", { cls: "gnote-sel-swatch" });
+          sw.style.background = c;
+          sw.onclick = () => onRecolor(c);
+        });
+        const customWrap = container.createEl("label", {
+          cls: "gnote-sel-swatch pdf-sketch-color-custom",
+          attr: { title: "自由な色" },
+        });
+        const inp = customWrap.createEl("input", {
+          type: "color",
+          cls: "pdf-sketch-color-picker-input",
+        });
+        inp.value = plugin.directBaseColor || "#111111";
+        inp.oninput = () => onRecolor(inp.value);
+      });
+  }
+
+  if (typeof onCopy === "function") {
+    mainRow.createEl("button", { text: "コピー" }).onclick = onCopy;
+  }
+  if (typeof onCut === "function") {
+    mainRow.createEl("button", { text: "切り取り" }).onclick = onCut;
+  }
+  if (typeof onDuplicate === "function") {
+    mainRow.createEl("button", { text: "複製" }).onclick = onDuplicate;
+  }
+  if (typeof onDelete === "function") {
+    mainRow.createEl("button", { text: "削除" }).onclick = onDelete;
+  }
+  if (typeof onClose === "function") {
+    mainRow.createEl("button", { text: "✕" }).onclick = onClose;
+  }
+
+  return bar;
+}
+
+function positionBarNearBox(bar, boxCss, containerW, containerH) {
+  if (!bar || !boxCss) return;
+  const estW = Math.min(340, containerW - 12);
+  const leftPx = Math.min(Math.max(6, boxCss.x), Math.max(6, containerW - estW));
+  const topPx =
+    boxCss.y > 48
+      ? boxCss.y - 42
+      : Math.min(Math.max(6, containerH - 46), boxCss.y + boxCss.h + 10);
+  bar.style.left = `${Math.round(leftPx)}px`;
+  bar.style.top = `${Math.round(topPx)}px`;
 }
 
 function attachStylusScrollGuard(canvas, plugin) {
@@ -658,7 +937,7 @@ class GoodNotesNotebookView extends TextFileView {
     this.pinchStartDist = 0;
     this.pinchStartZoom = 1;
     this.resizeObserver = null;
-    this.selection = null; // { pageIndex, strokeIndices: Set<number>, imageIndices: Set<number>, boundsNorm }
+    this.selection = null;
     this.selBarEl = null;
   }
 
@@ -778,7 +1057,6 @@ class GoodNotesNotebookView extends TextFileView {
     this.pageEls = [];
     this.clearSelectionUI();
 
-    // トップバー
     const topbar = root.createDiv({ cls: "gnote-topbar" });
     const titleWrap = topbar.createDiv({ cls: "gnote-topbar-title" });
     this.titleLabelEl = titleWrap.createSpan({
@@ -790,16 +1068,13 @@ class GoodNotesNotebookView extends TextFileView {
     });
 
     const actions = topbar.createDiv({ cls: "gnote-topbar-actions" });
-    const tplBtn = actions.createEl("button", { text: "用紙/テンプレ" });
-    tplBtn.onclick = () => {
+    actions.createEl("button", { text: "用紙/テンプレ" }).onclick = () => {
       new ChangePageTemplateModal(this.app, this.plugin, this).open();
     };
-
-    const imgBtn = actions.createEl("button", { text: "🖼 画像追加" });
-    imgBtn.onclick = () => this.plugin.openInsertImageFlow();
-
-    const pasteBtn = actions.createEl("button", { text: "📋 貼付" });
-    pasteBtn.onclick = () => this.pasteClipboardToVisiblePage();
+    actions.createEl("button", { text: "🖼 画像追加" }).onclick = () =>
+      this.plugin.openInsertImageFlow();
+    actions.createEl("button", { text: "📋 貼付" }).onclick = () =>
+      this.pasteClipboardToVisiblePage();
 
     const addPageBtn = actions.createEl("button", {
       text: "＋ ページ追加",
@@ -1253,7 +1528,7 @@ class GoodNotesNotebookView extends TextFileView {
     }
     if (this.selection && this.selection.pageIndex === entry.idx) {
       const b = this.selection.boundsNorm;
-      drawSelectionRectAndHandle(ctx, {
+      drawSelectionRectAndHandles(ctx, {
         x: b.minX * w,
         y: b.minY * h,
         w: Math.max(16, (b.maxX - b.minX) * w),
@@ -1265,10 +1540,10 @@ class GoodNotesNotebookView extends TextFileView {
   computeSelectionBounds(pageIndex, strokeIndices, imageIndices) {
     const pageDef = this.docData.pages[pageIndex];
     if (!pageDef) return null;
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
+    let minX = Infinity,
+      minY = Infinity,
+      maxX = -Infinity,
+      maxY = -Infinity;
 
     strokeIndices.forEach((idx) => {
       const s = pageDef.strokes[idx];
@@ -1290,13 +1565,11 @@ class GoodNotesNotebookView extends TextFileView {
     });
 
     if (!isFinite(minX)) return null;
-    const padX = 0.015;
-    const padY = 0.012;
     return {
-      minX: Math.max(0, minX - padX),
-      minY: Math.max(0, minY - padY),
-      maxX: Math.min(1, maxX + padX),
-      maxY: Math.min(1, maxY + padY),
+      minX: Math.max(0, minX - 0.015),
+      minY: Math.max(0, minY - 0.012),
+      maxX: Math.min(1, maxX + 0.015),
+      maxY: Math.min(1, maxY + 0.012),
     };
   }
 
@@ -1312,6 +1585,61 @@ class GoodNotesNotebookView extends TextFileView {
     }
   }
 
+  scaleSelectionFromCenter(factor) {
+    if (!this.selection) return;
+    const { pageIndex, strokeIndices, imageIndices, boundsNorm } = this.selection;
+    const pageDef = this.docData.pages[pageIndex];
+    const entry = this.pageEls[pageIndex];
+    if (!pageDef || !entry) return;
+
+    const cx = (boundsNorm.minX + boundsNorm.maxX) / 2;
+    const cy = (boundsNorm.minY + boundsNorm.maxY) / 2;
+
+    this.pushUndo(pageIndex);
+    strokeIndices.forEach((idx) => {
+      const s = pageDef.strokes[idx];
+      if (!s) return;
+      s.points.forEach((p) => {
+        p.x = cx + (p.x - cx) * factor;
+        p.y = cy + (p.y - cy) * factor;
+      });
+      s.widthNorm = Math.min(0.08, Math.max(0.001, (s.widthNorm || 0.0032) * factor));
+    });
+    imageIndices.forEach((idx) => {
+      const im = pageDef.images[idx];
+      if (!im) return;
+      im.x = cx + (im.x - cx) * factor;
+      im.y = cy + (im.y - cy) * factor;
+      im.w = Math.max(0.04, im.w * factor);
+      im.h = Math.max(0.04, im.h * factor);
+    });
+
+    const newBounds = this.computeSelectionBounds(pageIndex, strokeIndices, imageIndices);
+    if (newBounds) this.selection.boundsNorm = newBounds;
+    if (imageIndices.size > 0) this.renderPageImages(entry);
+    this.renderPageInk(entry);
+    this.positionSelectionBar();
+    this.requestSave();
+  }
+
+  scaleSelectedStrokeWidth(factor) {
+    if (!this.selection) return;
+    const { pageIndex, strokeIndices } = this.selection;
+    const pageDef = this.docData.pages[pageIndex];
+    const entry = this.pageEls[pageIndex];
+    if (!pageDef || !entry || strokeIndices.size === 0) return;
+
+    this.pushUndo(pageIndex);
+    strokeIndices.forEach((idx) => {
+      const s = pageDef.strokes[idx];
+      if (s) {
+        s.widthNorm = Math.min(0.08, Math.max(0.001, (s.widthNorm || 0.0032) * factor));
+      }
+    });
+    this.renderPageInk(entry);
+    this.requestSave();
+  }
+
   showSelectionUI(pageIndex, strokeIndices, imageIndices) {
     this.clearSelectionUI();
     const boundsNorm = this.computeSelectionBounds(pageIndex, strokeIndices, imageIndices);
@@ -1322,41 +1650,29 @@ class GoodNotesNotebookView extends TextFileView {
     if (!entry) return;
     this.renderPageInk(entry);
 
-    const bar = entry.pageEl.createDiv({ cls: "gnote-selection-bar" });
-    this.selBarEl = bar;
-    bar.addEventListener("pointerdown", (e) => e.stopPropagation());
-
-    const cutBtn = bar.createEl("button", { text: "切り取り" });
-    const copyBtn = bar.createEl("button", { text: "コピー" });
-    const dupBtn = bar.createEl("button", { text: "複製" });
-    const recolorBtn = bar.createEl("button", { text: "色変更" });
-    const delBtn = bar.createEl("button", { text: "削除" });
-    const closeBtn = bar.createEl("button", { text: "✕" });
-
-    if (strokeIndices.size === 0) {
-      recolorBtn.style.display = "none";
-    }
-
-    copyBtn.onclick = () => {
-      this.copySelectionToClipboard();
-      new Notice("選択範囲をコピーしました（「貼付」で貼り付け可）");
-    };
-    cutBtn.onclick = () => {
-      this.copySelectionToClipboard();
-      this.deleteSelectedItems();
-      new Notice("切り取りました");
-    };
-    dupBtn.onclick = () => {
-      this.copySelectionToClipboard();
-      this.pasteClipboardToPage(pageIndex, 0.03, 0.03);
-    };
-    recolorBtn.onclick = () => {
-      this.recolorSelectedStrokes(this.plugin.directBaseColor);
-    };
-    delBtn.onclick = () => {
-      this.deleteSelectedItems();
-    };
-    closeBtn.onclick = () => this.clearSelectionUI();
+    this.selBarEl = createGoodNotesSelectionBar(entry.pageEl, {
+      plugin: this.plugin,
+      hasStrokes: strokeIndices.size > 0,
+      hasImages: imageIndices.size > 0,
+      onScaleFactor: (factor) => this.scaleSelectionFromCenter(factor),
+      onStrokeWidthFactor: (factor) => this.scaleSelectedStrokeWidth(factor),
+      onRecolor: (color) => this.recolorSelectedStrokes(color),
+      onCopy: () => {
+        this.copySelectionToClipboard();
+        new Notice("選択範囲をコピーしました（「貼付」で貼り付け可）");
+      },
+      onCut: () => {
+        this.copySelectionToClipboard();
+        this.deleteSelectedItems();
+        new Notice("切り取りました");
+      },
+      onDuplicate: () => {
+        this.copySelectionToClipboard();
+        this.pasteClipboardToPage(pageIndex, 0.03, 0.03);
+      },
+      onDelete: () => this.deleteSelectedItems(),
+      onClose: () => this.clearSelectionUI(),
+    });
 
     this.positionSelectionBar();
   }
@@ -1368,10 +1684,12 @@ class GoodNotesNotebookView extends TextFileView {
     const w = entry._inkCssW || entry.pageEl.clientWidth || 400;
     const h = entry._inkCssH || entry.pageEl.clientHeight || 500;
     const b = this.selection.boundsNorm;
-    const leftPx = Math.min(Math.max(6, b.minX * w), Math.max(6, w - 260));
-    const topPx = b.minY * h > 44 ? b.minY * h - 38 : Math.min(h - 40, b.maxY * h + 10);
-    this.selBarEl.style.left = `${Math.round(leftPx)}px`;
-    this.selBarEl.style.top = `${Math.round(topPx)}px`;
+    positionBarNearBox(
+      this.selBarEl,
+      { x: b.minX * w, y: b.minY * h, w: (b.maxX - b.minX) * w, h: (b.maxY - b.minY) * h },
+      w,
+      h
+    );
   }
 
   copySelectionToClipboard() {
@@ -1396,11 +1714,7 @@ class GoodNotesNotebookView extends TextFileView {
         images.push({ ...im, x: im.x - b.minX, y: im.y - b.minY });
       }
     });
-    this.plugin.lassoClipboard = {
-      type: "selection",
-      strokes,
-      images,
-    };
+    this.plugin.lassoClipboard = { type: "selection", strokes, images };
   }
 
   deleteSelectedItems() {
@@ -1473,7 +1787,7 @@ class GoodNotesNotebookView extends TextFileView {
         points: s.points.map((p) => ({
           ...p,
           x: Math.min(1, Math.max(0, p.x + offsetX)),
-          y: Math.min(1, Math.max(0, p.y + offsetY)),
+          y: Math.min(1, Math.max(0, (p.y ?? 0.2) + offsetY)),
         })),
       });
       newStrokeIndices.add(idx);
@@ -1493,7 +1807,7 @@ class GoodNotesNotebookView extends TextFileView {
     await this.renderPageImages(entry);
     this.showSelectionUI(pageIndex, newStrokeIndices, newImageIndices);
     this.requestSave();
-    new Notice("貼り付けました（ドラッグで位置調整できます）");
+    new Notice("貼り付けました（ドラッグ・4隅の○で調整できます）");
   }
 
   async insertImageFileOnPage(imgFile, targetPageIdx = null) {
@@ -1534,13 +1848,14 @@ class GoodNotesNotebookView extends TextFileView {
 
     this.plugin.directWriteMode = true;
     this.plugin.directPenTool = "lasso";
+    this.plugin.closeDockPopover();
     this.plugin.refreshDockUI();
     this.updateAllCanvasInteractivity();
 
     await this.renderPageImages(entry);
     this.showSelectionUI(pageIndex, new Set(), new Set([imgIdx]));
     this.requestSave();
-    new Notice("画像を追加しました（ドラッグで移動・右下○で拡大縮小できます）");
+    new Notice("画像を追加しました（4隅の○やバーの「サイズ」で拡大縮小できます）");
   }
 
   applyInteractivityToCanvas(canvas) {
@@ -1588,8 +1903,7 @@ class GoodNotesNotebookView extends TextFileView {
     let activePointerId = null;
     let erasedSomething = false;
     let lassoPts = null;
-    let dragSelMode = null; // "move" | "resize"
-    let dragStartPt = null;
+    let dragSelMode = null;
     let dragLastPt = null;
     let resizeStartBounds = null;
     let resizeSnapshot = null;
@@ -1618,13 +1932,21 @@ class GoodNotesNotebookView extends TextFileView {
     const eraseAt = (normPt) => {
       const w = entry._inkCssW || canvas.clientWidth || 1;
       const h = entry._inkCssH || canvas.clientHeight || 1;
-      const radius = 14 * (this.plugin.directThicknessScale || 1);
-      const strokes = entry.pageDef.strokes || [];
-      const before = strokes.length;
-      entry.pageDef.strokes = strokes.filter(
-        (s) => !hitTestStrokeSegments(s.points, normPt.x, normPt.y, radius, w, h)
+      const radius = 14 * (this.plugin.eraserSizeScale || 1);
+      const res = applyEraserToStrokes(
+        entry.pageDef.strokes || [],
+        normPt.x,
+        normPt.y,
+        radius,
+        w,
+        h,
+        {
+          mode: this.plugin.eraserMode,
+          highlighterOnly: this.plugin.eraserHighlighterOnly,
+        }
       );
-      if (entry.pageDef.strokes.length !== before) {
+      if (res.changed) {
+        entry.pageDef.strokes = res.strokes;
         erasedSomething = true;
         this.renderPageInk(entry);
       }
@@ -1634,6 +1956,7 @@ class GoodNotesNotebookView extends TextFileView {
       if (!this.plugin.directWriteMode) return;
       if (this.plugin.directPencilOnly && e.pointerType !== "pen") return;
 
+      this.plugin.closeDockPopover();
       e.preventDefault();
       e.stopPropagation();
       try {
@@ -1645,36 +1968,37 @@ class GoodNotesNotebookView extends TextFileView {
       const w = entry._inkCssW || canvas.clientWidth || 1;
       const h = entry._inkCssH || canvas.clientHeight || 1;
 
-      // 既存の選択範囲内／リサイズハンドル上をドラッグしたかチェック
       if (this.selection && this.selection.pageIndex === entry.idx) {
         const b = this.selection.boundsNorm;
-        const hx = b.maxX * w;
-        const hy = b.maxY * h;
-        const px = pt.x * w;
-        const py = pt.y * h;
-        if (Math.hypot(px - hx, py - hy) <= 20) {
-          dragSelMode = "resize";
-          dragStartPt = pt;
+        const hit = hitTestSelectionBox(
+          { x: b.minX * w, y: b.minY * h, w: (b.maxX - b.minX) * w, h: (b.maxY - b.minY) * h },
+          pt.x * w,
+          pt.y * h
+        );
+        if (hit === "move") {
+          dragSelMode = "move";
+          dragLastPt = pt;
+          this.pushUndo(entry.idx);
+          return;
+        }
+        if (hit) {
+          dragSelMode = hit;
           resizeStartBounds = { ...b };
           this.pushUndo(entry.idx);
-          resizeSnapshot = {
-            strokes: new Map(),
-            images: new Map(),
-          };
+          resizeSnapshot = { strokes: new Map(), images: new Map() };
           this.selection.strokeIndices.forEach((idx) => {
             const s = entry.pageDef.strokes[idx];
-            if (s) resizeSnapshot.strokes.set(idx, s.points.map((p) => ({ ...p })));
+            if (s) {
+              resizeSnapshot.strokes.set(idx, {
+                widthNorm: s.widthNorm || 0.0032,
+                points: s.points.map((p) => ({ ...p })),
+              });
+            }
           });
           this.selection.imageIndices.forEach((idx) => {
             const im = entry.pageDef.images[idx];
             if (im) resizeSnapshot.images.set(idx, { ...im });
           });
-          return;
-        }
-        if (pt.x >= b.minX && pt.x <= b.maxX && pt.y >= b.minY && pt.y <= b.maxY) {
-          dragSelMode = "move";
-          dragLastPt = pt;
-          this.pushUndo(entry.idx);
           return;
         }
       }
@@ -1749,42 +2073,47 @@ class GoodNotesNotebookView extends TextFileView {
         return;
       }
 
-      if (dragSelMode === "resize" && this.selection && resizeSnapshot && resizeStartBounds) {
-        const bw = Math.max(0.02, resizeStartBounds.maxX - resizeStartBounds.minX);
-        const bh = Math.max(0.02, resizeStartBounds.maxY - resizeStartBounds.minY);
-        const sx = Math.max(0.2, (pt.x - resizeStartBounds.minX) / bw);
-        const sy = Math.max(0.2, (pt.y - resizeStartBounds.minY) / bh);
-        const scale =
-          this.selection.imageIndices.size > 0 && this.selection.strokeIndices.size === 0
-            ? Math.max(sx, sy)
-            : null;
-        const fx = scale ?? sx;
-        const fy = scale ?? sy;
+      if (dragSelMode && this.selection && resizeSnapshot && resizeStartBounds) {
+        const scaled = scaleBoundsWithHandle(
+          resizeStartBounds,
+          dragSelMode,
+          pt.x,
+          pt.y,
+          0.03,
+          0.03
+        );
+        const lockAspect =
+          this.selection.imageIndices.size > 0 && this.selection.strokeIndices.size === 0;
+        const uniform = Math.max(scaled.fx, scaled.fy);
+        const fx = lockAspect ? uniform : scaled.fx;
+        const fy = lockAspect ? uniform : scaled.fy;
+        const widthFactor = (fx + fy) / 2;
 
-        resizeSnapshot.strokes.forEach((origPts, idx) => {
+        resizeSnapshot.strokes.forEach((orig, idx) => {
           const s = entry.pageDef.strokes[idx];
           if (!s) return;
-          s.points = origPts.map((p) => ({
+          s.points = orig.points.map((p) => ({
             ...p,
-            x: resizeStartBounds.minX + (p.x - resizeStartBounds.minX) * fx,
-            y: resizeStartBounds.minY + (p.y - resizeStartBounds.minY) * fy,
+            x: scaled.anchorX + (p.x - scaled.anchorX) * fx,
+            y: scaled.anchorY + (p.y - scaled.anchorY) * fy,
           }));
+          s.widthNorm = Math.min(0.08, Math.max(0.001, orig.widthNorm * widthFactor));
         });
         resizeSnapshot.images.forEach((origIm, idx) => {
           const im = entry.pageDef.images[idx];
           if (!im) return;
-          im.x = resizeStartBounds.minX + (origIm.x - resizeStartBounds.minX) * fx;
-          im.y = resizeStartBounds.minY + (origIm.y - resizeStartBounds.minY) * fy;
+          im.x = scaled.anchorX + (origIm.x - scaled.anchorX) * fx;
+          im.y = scaled.anchorY + (origIm.y - scaled.anchorY) * fy;
           im.w = origIm.w * fx;
           im.h = origIm.h * fy;
         });
 
-        this.selection.boundsNorm = {
-          minX: resizeStartBounds.minX,
-          minY: resizeStartBounds.minY,
-          maxX: Math.min(1, resizeStartBounds.minX + bw * fx),
-          maxY: Math.min(1, resizeStartBounds.minY + bh * fy),
-        };
+        const nextB = this.computeSelectionBounds(
+          entry.idx,
+          this.selection.strokeIndices,
+          this.selection.imageIndices
+        );
+        if (nextB) this.selection.boundsNorm = nextB;
         if (this.selection.imageIndices.size > 0) this.renderPageImages(entry);
         this.renderPageInk(entry);
         this.positionSelectionBar();
@@ -1830,7 +2159,6 @@ class GoodNotesNotebookView extends TextFileView {
 
       if (dragSelMode) {
         dragSelMode = null;
-        dragStartPt = null;
         dragLastPt = null;
         resizeStartBounds = null;
         resizeSnapshot = null;
@@ -1850,7 +2178,6 @@ class GoodNotesNotebookView extends TextFileView {
         }
 
         if (spanPx < 14 && poly.length > 0) {
-          // タップ：画像上をタップしたら画像選択
           const tap = poly[0];
           const images = entry.pageDef.images || [];
           for (let i = images.length - 1; i >= 0; i--) {
@@ -1865,17 +2192,17 @@ class GoodNotesNotebookView extends TextFileView {
         }
 
         const strokeIndices = new Set();
-        (entry.pageDef.strokes || []).forEach((s, idx) => {
-          if (strokeInPolygon(s.points, poly, 1, 1)) {
-            strokeIndices.add(idx);
-          }
-        });
+        if (this.plugin.lassoIncludeStrokes) {
+          (entry.pageDef.strokes || []).forEach((s, idx) => {
+            if (strokeInPolygon(s.points, poly, 1, 1)) strokeIndices.add(idx);
+          });
+        }
         const imageIndices = new Set();
-        (entry.pageDef.images || []).forEach((im, idx) => {
-          if (rectIntersectsPolygon(im, poly)) {
-            imageIndices.add(idx);
-          }
-        });
+        if (this.plugin.lassoIncludeImages) {
+          (entry.pageDef.images || []).forEach((im, idx) => {
+            if (rectIntersectsPolygon(im, poly)) imageIndices.add(idx);
+          });
+        }
 
         if (strokeIndices.size > 0 || imageIndices.size > 0) {
           this.showSelectionUI(entry.idx, strokeIndices, imageIndices);
@@ -2062,15 +2389,23 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this.templateImageCache = new Map();
     this.templatePdfDocCache = new Map();
 
-    // 右側ドック・ペン詳細設定状態
+    // GoodNotes風 ツール状態
     this.dockEl = null;
     this.dockCollapsed = false;
+    this.openPopover = null; // null | "pen" | "highlighter" | "eraser" | "lasso"
     this.directWriteMode = false;
     this.directPenTool = "pen"; // "pen" | "eraser" | "lasso"
     this.directPenStyle = "ballpen"; // "ballpen" | "fountain" | "highlighter" | "dashed"
-    this.directBaseColor = "#111111";
-    this.directHighlightColor = "#facc15";
+    this.lastNonHighlighterStyle = "ballpen";
+    this.directBaseColor = this.getActiveColorSet().colors[0] || "#111111";
+    this.directHighlightColor = (this.settings.highlightColors || DEFAULT_HIGHLIGHT_COLORS)[0];
     this.directThicknessScale = 1.0;
+    this.highlighterThicknessScale = 1.0;
+    this.eraserMode = "stroke"; // "stroke" | "partial"
+    this.eraserHighlighterOnly = false;
+    this.eraserSizeScale = 1.0;
+    this.lassoIncludeStrokes = true;
+    this.lassoIncludeImages = true;
     this.directPencilOnly = true;
     this.lassoClipboard = null;
 
@@ -2087,7 +2422,6 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this.observedMdHost = null;
     this.syncRafId = null;
 
-    // リボンアイコン
     this.addRibbonIcon("crop", "範囲選択して手書き質問", () => {
       this.startAreaSelection();
     });
@@ -2095,7 +2429,6 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       this.openCreateA4Modal();
     });
 
-    // コマンドパレット
     this.addCommand({
       id: "start-pdf-area-sketch",
       name: "範囲を選択して手書きメモ・AI質問（四角・投げ縄）",
@@ -2108,7 +2441,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     });
     this.addCommand({
       id: "insert-image-to-note",
-      name: "ノートへ画像を追加（端末 / Vault / コピー済み）",
+      name: "ノート・PDFへ画像を追加（端末 / Vault / コピー済み）",
       callback: () => this.openInsertImageFlow(),
     });
     this.addCommand({
@@ -2151,7 +2484,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this.saveTimers.clear();
 
     document
-      .querySelectorAll("canvas.pdf-direct-ink-canvas, canvas.md-direct-ink-canvas")
+      .querySelectorAll(
+        "canvas.pdf-direct-ink-canvas, canvas.pdf-direct-img-canvas, canvas.md-direct-ink-canvas, canvas.md-direct-img-canvas"
+      )
       .forEach((el) => el.remove());
     if (this.dockEl) {
       this.dockEl.remove();
@@ -2174,9 +2509,17 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
   }
 
+  getActiveColorSet() {
+    const sets =
+      Array.isArray(this.settings.penColorSets) && this.settings.penColorSets.length > 0
+        ? this.settings.penColorSets
+        : DEFAULT_COLOR_SETS;
+    return sets.find((s) => s.id === this.settings.activePenColorSetId) || sets[0];
+  }
+
   getActivePenConfig() {
-    const scale = this.directThicknessScale || 1;
     if (this.directPenStyle === "highlighter") {
+      const scale = this.highlighterThicknessScale || 1;
       return {
         tool: "highlighter",
         penStyle: "highlighter",
@@ -2185,6 +2528,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         widthNorm: 0.018 * scale,
       };
     }
+    const scale = this.directThicknessScale || 1;
     if (this.directPenStyle === "fountain") {
       return {
         tool: "pen",
@@ -2323,33 +2667,32 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   openInsertImageFlow() {
     const kind = this.getActiveTargetKind();
     if (!kind) {
-      new Notice("先に手書きノート(.handnote)またはMarkdownノート(.md)を開いてください。");
+      new Notice("先にPDF・手書きノート・またはMarkdownノートを開いてください。");
       return;
     }
-    if (kind === "pdf") {
-      new Notice(
-        "固定PDFへの直接画像貼付は未対応です。GoodNotes風ノート(.handnote)へ貼り付けるか、「✂️ 切抜AI」の「コピー」機能をご利用ください。",
-        6000
-      );
-      return;
-    }
-    new InsertImageModal(this.app, this).open();
+    new InsertImageModal(this.app, this, kind).open();
   }
 
-  async insertImageIntoActiveTarget(imgFile) {
+  async insertImageIntoActiveTarget(imgFile, { mdAsLink = false } = {}) {
     const kind = this.getActiveTargetKind();
     if (kind === "goodnotes") {
       const view = this.getActiveGoodNotesView();
-      if (view) {
-        await view.insertImageFileOnPage(imgFile);
-      }
+      if (view) await view.insertImageFileOnPage(imgFile);
+      return;
+    }
+    if (kind === "pdf") {
+      await this.insertImageIntoActivePdfPage(imgFile);
       return;
     }
     if (kind === "md") {
-      const mdFile = this.getActiveMdFile();
-      if (mdFile) {
-        await this.app.vault.append(mdFile, `\n![[${imgFile.path}]]\n`);
-        new Notice(`画像をノート末尾に追加しました: ${imgFile.basename}`);
+      if (mdAsLink) {
+        const mdFile = this.getActiveMdFile();
+        if (mdFile) {
+          await this.app.vault.append(mdFile, `\n![[${imgFile.path}]]\n`);
+          new Notice(`画像をノート末尾にリンク追記しました: ${imgFile.basename}`);
+        }
+      } else {
+        await this.insertImageIntoActiveMdHost(imgFile);
       }
     }
   }
@@ -2388,7 +2731,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   }
 
   // =========================================================================
-  // 右側フローティング・ショートカットドック（刷新：アイコン＋ラベル＋詳細ツール）
+  // GoodNotes風 右側ドック＆広いポップオーバー（ペン・消しゴム分離・マイセット）
   // =========================================================================
   getActiveGoodNotesView() {
     const leaf = this.app.workspace.activeLeaf;
@@ -2409,227 +2752,39 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     return null;
   }
 
+  closeDockPopover() {
+    if (this.openPopover !== null) {
+      this.openPopover = null;
+      this.renderDockPopover();
+    }
+  }
+
   createRightDock() {
     if (this.dockEl) this.dockEl.remove();
 
     const dock = document.body.createDiv({ cls: "pdf-sketch-dock" });
     this.dockEl = dock;
 
-    // 左側に展開する見やすいペン・ツールパレット
-    const subbar = dock.createDiv({ cls: "pdf-sketch-dock-subbar" });
-    this.penSubBarEl = subbar;
+    const popoverEl = dock.createDiv({ cls: "pdf-sketch-dock-subbar" });
+    this.penSubBarEl = popoverEl;
 
-    // 1. ツール選択グリッド（2列×3行）
-    subbar.createDiv({ cls: "pdf-sketch-dock-section-title", text: "ペン・ツール" });
-    const toolGrid = subbar.createDiv({ cls: "pdf-sketch-dock-tool-grid" });
-
-    const toolSpecs = [
-      { id: "ballpen", label: "ペン", icon: "pen", mode: "pen", style: "ballpen" },
-      { id: "fountain", label: "万年筆", icon: "feather", mode: "pen", style: "fountain" },
-      { id: "highlighter", label: "蛍光", icon: "highlighter", mode: "pen", style: "highlighter" },
-      { id: "dashed", label: "点線", icon: "dashed", mode: "pen", style: "dashed" },
-      { id: "eraser", label: "消しゴム", icon: "eraser", mode: "eraser", style: null },
-      { id: "lasso", label: "投げ縄", icon: "lasso", mode: "lasso", style: null },
-    ];
-
-    this.toolGridButtons = [];
-    const syncToolGridHighlight = () => {
-      this.toolGridButtons.forEach(({ btn, spec }) => {
-        const active =
-          spec.mode === "pen"
-            ? this.directPenTool === "pen" && this.directPenStyle === spec.style
-            : this.directPenTool === spec.mode;
-        btn.toggleClass("is-active", active);
-      });
-    };
-
-    toolSpecs.forEach((spec) => {
-      const btn = toolGrid.createEl("button", {
-        cls: "pdf-sketch-dock-tool-item",
-        attr: { title: spec.label },
-      });
-      const iconBox = btn.createSpan({ cls: "pdf-sketch-dock-tool-icon" });
-      setIconWithFallback(iconBox, spec.icon, 16);
-      btn.createSpan({ cls: "pdf-sketch-dock-tool-label", text: spec.label });
-
-      btn.onclick = () => {
-        this.directPenTool = spec.mode;
-        if (spec.style) this.directPenStyle = spec.style;
-        syncToolGridHighlight();
-        refreshColorSwatches();
-      };
-      this.toolGridButtons.push({ btn, spec });
-    });
-
-    // 2. 太さ調整（細・中・太 ＋ スライダー）
-    const sizeRowHeader = subbar.createDiv({ cls: "pdf-sketch-dock-section-row" });
-    sizeRowHeader.createSpan({ cls: "pdf-sketch-dock-section-title", text: "太さ" });
-    const sizeValLabel = sizeRowHeader.createSpan({
-      cls: "pdf-sketch-dock-size-val",
-      text: "1.0x",
-    });
-
-    const sizePresetRow = subbar.createDiv({ cls: "pdf-sketch-dock-size-presets" });
-    const sizePresets = [
-      { label: "細", scale: 0.65, dotPx: 4 },
-      { label: "中", scale: 1.0, dotPx: 7 },
-      { label: "太", scale: 1.85, dotPx: 11 },
-    ];
-    const sizeButtons = [];
-    const sizeSlider = subbar.createEl("input", {
-      type: "range",
-      cls: "pdf-sketch-dock-slider",
-      attr: { min: "0.4", max: "3.2", step: "0.1" },
-    });
-    sizeSlider.value = String(this.directThicknessScale);
-
-    const syncSizeUI = () => {
-      sizeValLabel.setText(`${this.directThicknessScale.toFixed(1)}x`);
-      sizeSlider.value = String(this.directThicknessScale);
-      sizeButtons.forEach(({ btn, scale }) => {
-        btn.toggleClass("is-active", Math.abs(this.directThicknessScale - scale) < 0.08);
-      });
-    };
-
-    sizePresets.forEach((sp) => {
-      const btn = sizePresetRow.createEl("button", {
-        cls: "pdf-sketch-dock-size-btn",
-        attr: { title: `${sp.label} (${sp.scale}x)` },
-      });
-      const dot = btn.createSpan({ cls: "pdf-sketch-size-dot" });
-      dot.style.width = `${sp.dotPx}px`;
-      dot.style.height = `${sp.dotPx}px`;
-      btn.createSpan({ text: sp.label });
-      btn.onclick = () => {
-        this.directThicknessScale = sp.scale;
-        syncSizeUI();
-      };
-      sizeButtons.push({ btn, scale: sp.scale });
-    });
-
-    sizeSlider.oninput = () => {
-      this.directThicknessScale = parseFloat(sizeSlider.value) || 1.0;
-      syncSizeUI();
-    };
-    syncSizeUI();
-
-    // 3. 色選択（7色プリセット ＋ カスタムカラー）
-    subbar.createDiv({ cls: "pdf-sketch-dock-section-title", text: "色" });
-    const colorGrid = subbar.createDiv({ cls: "pdf-sketch-dock-color-grid" });
-    const swatchButtons = [];
-    const customColorInput = document.createElement("input");
-    customColorInput.type = "color";
-    customColorInput.className = "pdf-sketch-color-picker-input";
-
-    const refreshColorSwatches = () => {
-      const isHL = this.directPenStyle === "highlighter";
-      const palette = isHL ? PRESET_HIGHLIGHT_COLORS : PRESET_PEN_COLORS;
-      const activeColor = isHL ? this.directHighlightColor : this.directBaseColor;
-
-      swatchButtons.forEach((btn, idx) => {
-        const c = palette[idx];
-        btn.style.background = c.value;
-        btn.title = c.label;
-        btn.toggleClass("is-active", activeColor.toLowerCase() === c.value.toLowerCase());
-      });
-      customColorInput.value = activeColor;
-    };
-
-    for (let i = 0; i < 7; i++) {
-      const btn = colorGrid.createEl("button", { cls: "pdf-sketch-color-swatch" });
-      btn.onclick = () => {
-        const isHL = this.directPenStyle === "highlighter";
-        const palette = isHL ? PRESET_HIGHLIGHT_COLORS : PRESET_PEN_COLORS;
-        const chosen = palette[i].value;
-        if (isHL) {
-          this.directHighlightColor = chosen;
-        } else {
-          this.directBaseColor = chosen;
-        }
-        if (this.directPenTool === "eraser") {
-          this.directPenTool = "pen";
-          syncToolGridHighlight();
-        }
-        refreshColorSwatches();
-      };
-      swatchButtons.push(btn);
-    }
-
-    const customSwatchWrap = colorGrid.createEl("label", {
-      cls: "pdf-sketch-color-swatch pdf-sketch-color-custom",
-      attr: { title: "自由な色を選ぶ" },
-    });
-    customSwatchWrap.appendChild(customColorInput);
-    customColorInput.oninput = () => {
-      if (this.directPenStyle === "highlighter") {
-        this.directHighlightColor = customColorInput.value;
-      } else {
-        this.directBaseColor = customColorInput.value;
-      }
-      if (this.directPenTool === "eraser") {
-        this.directPenTool = "pen";
-        syncToolGridHighlight();
-      }
-      refreshColorSwatches();
-    };
-
-    syncToolGridHighlight();
-    refreshColorSwatches();
-
-    // 4. 操作ボタン（戻す・進む・指スクロール・全消去）
-    const actionGrid = subbar.createDiv({ cls: "pdf-sketch-dock-action-grid" });
-
-    const makeActionBtn = (icon, label, title, onClick, isActive = false) => {
-      const btn = actionGrid.createEl("button", {
-        cls: `pdf-sketch-dock-action-btn${isActive ? " is-active" : ""}`,
-        attr: { title },
-      });
-      const ic = btn.createSpan({ cls: "pdf-sketch-dock-tool-icon" });
-      setIconWithFallback(ic, icon, 14);
-      btn.createSpan({ text: label });
-      btn.onclick = onClick;
-      return btn;
-    };
-
-    makeActionBtn("undo-2", "戻す", "1つ戻す", () => this.undoDirectInk());
-    makeActionBtn("redo-2", "進む", "やり直す", () => this.redoDirectInk());
-
-    const pencilOnlyBtn = makeActionBtn(
-      "hand",
-      "指移動",
-      "ON: Pencilのみ描画（指でスクロール） / OFF: 指でも描画",
-      () => {
-        this.directPencilOnly = !this.directPencilOnly;
-        pencilOnlyBtn.toggleClass("is-active", this.directPencilOnly);
-        new Notice(
-          this.directPencilOnly
-            ? "Pencilのみ描画（指でスクロール可）"
-            : "指・マウスでも書き込み可"
-        );
-        this.updateAllInkCanvasInteractivity();
-      },
-      this.directPencilOnly
-    );
-    this.pencilOnlyDockBtn = pencilOnlyBtn;
-
-    makeActionBtn("trash-2", "全消去", "すべて消去", () => this.clearActivePdfInk());
-
-    // メインの縦ボタン列（アイコン＋短いラベル）
     const mainBar = dock.createDiv({ cls: "pdf-sketch-dock-main" });
 
     const collapseBtn = mainBar.createEl("button", {
       cls: "pdf-sketch-dock-btn pdf-sketch-dock-collapse",
       attr: { title: "ツールバーを折りたたむ" },
     });
-    setIconWithFallback(collapseBtn, "chevron-right", 15);
+    setIconWithFallback(collapseBtn, "chevron-right", 14);
     collapseBtn.onclick = () => {
       this.dockCollapsed = !this.dockCollapsed;
+      if (this.dockCollapsed) this.openPopover = null;
       dock.toggleClass("is-collapsed", this.dockCollapsed);
       setIconWithFallback(
         collapseBtn,
         this.dockCollapsed ? "chevron-left" : "chevron-right",
-        15
+        14
       );
+      this.renderDockPopover();
     };
 
     const makeMainBtn = (icon, label, title, onClick) => {
@@ -2638,38 +2793,587 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         attr: { title },
       });
       const ic = btn.createSpan({ cls: "pdf-sketch-dock-main-icon" });
-      setIconWithFallback(ic, icon, 18);
-      btn.createSpan({ cls: "pdf-sketch-dock-main-label", text: label });
+      setIconWithFallback(ic, icon, 17);
+      const lbl = btn.createSpan({ cls: "pdf-sketch-dock-main-label", text: label });
       btn.onclick = onClick;
-      return btn;
+      return { btn, ic, lbl };
     };
 
-    this.dockCropBtn = makeMainBtn(
+    // 1. 編集 / 閲覧モード切替
+    this.dockModeObj = makeMainBtn(
+      "edit-3",
+      "編集",
+      "ペン編集モード / 閲覧モード切替",
+      () => {
+        this.openPopover = null;
+        this.toggleDirectWriteMode();
+      }
+    );
+
+    // 2. ペン（種類・太さ・マイセット）
+    this.dockPenObj = makeMainBtn(
+      "pen",
+      "ペン",
+      "ペン（もう1回タップで種類・太さ・色セット）",
+      () => {
+        if (!this.getActiveTargetKind()) {
+          new Notice("先にPDF・手書きノート・Markdownノートを開いてください。");
+          return;
+        }
+        const alreadyActive =
+          this.directWriteMode &&
+          this.directPenTool === "pen" &&
+          this.directPenStyle !== "highlighter";
+
+        if (!alreadyActive) {
+          this.directWriteMode = true;
+          this.directPenTool = "pen";
+          this.directPenStyle = this.lastNonHighlighterStyle || "ballpen";
+          this.openPopover = null;
+        } else {
+          this.openPopover = this.openPopover === "pen" ? null : "pen";
+        }
+        this.refreshDockUI();
+        this.updateAllInkCanvasInteractivity();
+      }
+    );
+    this.dockPenColorBar = this.dockPenObj.btn.createDiv({
+      cls: "pdf-sketch-btn-colorbar",
+    });
+
+    // クイック3色スロット（マイセットの先頭3色をワンタップ切替）
+    this.quickColorsEl = mainBar.createDiv({ cls: "pdf-sketch-quick-colors" });
+
+    // 3. 蛍光ペン
+    this.dockHighlightObj = makeMainBtn(
+      "highlighter",
+      "蛍光",
+      "蛍光マーカー（もう1回タップで太さ・色）",
+      () => {
+        if (!this.getActiveTargetKind()) {
+          new Notice("先にPDF・手書きノート・Markdownノートを開いてください。");
+          return;
+        }
+        const alreadyActive =
+          this.directWriteMode &&
+          this.directPenTool === "pen" &&
+          this.directPenStyle === "highlighter";
+
+        if (!alreadyActive) {
+          this.directWriteMode = true;
+          this.directPenTool = "pen";
+          this.directPenStyle = "highlighter";
+          this.openPopover = null;
+        } else {
+          this.openPopover = this.openPopover === "highlighter" ? null : "highlighter";
+        }
+        this.refreshDockUI();
+        this.updateAllInkCanvasInteractivity();
+      }
+    );
+    this.dockHighlightColorBar = this.dockHighlightObj.btn.createDiv({
+      cls: "pdf-sketch-btn-colorbar",
+    });
+
+    // 4. 消しゴム（ペンから完全分離）
+    this.dockEraserObj = makeMainBtn(
+      "eraser",
+      "消しゴム",
+      "消しゴム（もう1回タップでストローク/部分切替）",
+      () => {
+        if (!this.getActiveTargetKind()) {
+          new Notice("先にPDF・手書きノート・Markdownノートを開いてください。");
+          return;
+        }
+        const alreadyActive = this.directWriteMode && this.directPenTool === "eraser";
+        if (!alreadyActive) {
+          this.directWriteMode = true;
+          this.directPenTool = "eraser";
+          this.openPopover = null;
+        } else {
+          this.openPopover = this.openPopover === "eraser" ? null : "eraser";
+        }
+        this.refreshDockUI();
+        this.updateAllInkCanvasInteractivity();
+      }
+    );
+
+    // 5. 投げ縄
+    this.dockLassoObj = makeMainBtn(
+      "lasso",
+      "投げ縄",
+      "投げ縄ツール（もう1回タップで対象・貼り付け）",
+      () => {
+        if (!this.getActiveTargetKind()) {
+          new Notice("先にPDF・手書きノート・Markdownノートを開いてください。");
+          return;
+        }
+        const alreadyActive = this.directWriteMode && this.directPenTool === "lasso";
+        if (!alreadyActive) {
+          this.directWriteMode = true;
+          this.directPenTool = "lasso";
+          this.openPopover = null;
+        } else {
+          this.openPopover = this.openPopover === "lasso" ? null : "lasso";
+        }
+        this.refreshDockUI();
+        this.updateAllInkCanvasInteractivity();
+      }
+    );
+
+    // 6. 画像追加（全PDF・手書きノート・Markdown対応）
+    this.dockImageObj = makeMainBtn(
+      "image-plus",
+      "画像",
+      "画像を追加（すべてのPDF・手書きノート・Markdown対応）",
+      () => {
+        this.openPopover = null;
+        this.renderDockPopover();
+        this.openInsertImageFlow();
+      }
+    );
+
+    // 7. 範囲切り抜きAI
+    this.dockCropObj = makeMainBtn(
       "crop",
       "切抜AI",
       "範囲切り取り（四角・投げ縄）＋メモ・AI質問",
-      () => this.startAreaSelection()
+      () => {
+        this.openPopover = null;
+        this.renderDockPopover();
+        this.startAreaSelection();
+      }
     );
-    this.dockWriteBtn = makeMainBtn(
-      "pen-tool",
-      "ペン",
-      "ペン直接書き込み（ON/OFF）",
-      () => this.toggleDirectWriteMode()
-    );
-    this.dockImageBtn = makeMainBtn(
-      "image-plus",
-      "画像",
-      "ノートに画像を追加（端末 / Vault）",
-      () => this.openInsertImageFlow()
-    );
+
+    // 8. 戻す / 進む ペア
+    const undoRedoRow = mainBar.createDiv({ cls: "pdf-sketch-dock-undoredo" });
+    const undoBtn = undoRedoRow.createEl("button", {
+      cls: "pdf-sketch-dock-mini-btn",
+      attr: { title: "元に戻す" },
+    });
+    setIconWithFallback(undoBtn, "undo-2", 14);
+    undoBtn.onclick = () => this.undoDirectInk();
+
+    const redoBtn = undoRedoRow.createEl("button", {
+      cls: "pdf-sketch-dock-mini-btn",
+      attr: { title: "やり直す" },
+    });
+    setIconWithFallback(redoBtn, "redo-2", 14);
+    redoBtn.onclick = () => this.redoDirectInk();
+
+    // 9. 新規ノート作成
     makeMainBtn(
       "file-plus-2",
       "新規",
       "新規ノート作成（GoodNotes風 / A4 PDF / テンプレート）",
-      () => this.openCreateA4Modal()
+      () => {
+        this.openPopover = null;
+        this.renderDockPopover();
+        this.openCreateA4Modal();
+      }
     );
 
     this.refreshDockUI();
+  }
+
+  refreshQuickColorSlots() {
+    if (!this.quickColorsEl) return;
+    this.quickColorsEl.empty();
+    const colors = (this.getActiveColorSet().colors || []).slice(0, 3);
+    colors.forEach((c) => {
+      const dot = this.quickColorsEl.createEl("button", {
+        cls: "pdf-sketch-quick-color-dot",
+        attr: { title: `この色で書く (${c})` },
+      });
+      dot.style.background = c;
+      const isActive =
+        this.directWriteMode &&
+        this.directPenTool === "pen" &&
+        this.directPenStyle !== "highlighter" &&
+        (this.directBaseColor || "").toLowerCase() === c.toLowerCase();
+      dot.toggleClass("is-active", isActive);
+      dot.onclick = () => {
+        if (!this.getActiveTargetKind()) return;
+        this.directBaseColor = c;
+        this.directWriteMode = true;
+        this.directPenTool = "pen";
+        this.directPenStyle = this.lastNonHighlighterStyle || "ballpen";
+        this.refreshDockUI();
+        this.updateAllInkCanvasInteractivity();
+      };
+    });
+  }
+
+  renderDockPopover() {
+    const pop = this.penSubBarEl;
+    if (!pop) return;
+    pop.empty();
+
+    if (!this.openPopover || !this.getActiveTargetKind()) {
+      pop.removeClass("is-open");
+      return;
+    }
+    pop.addClass("is-open");
+
+    const header = pop.createDiv({ cls: "pdf-sketch-popover-header" });
+    const titleMap = {
+      pen: "ペン設定",
+      highlighter: "蛍光マーカー設定",
+      eraser: "消しゴム設定",
+      lasso: "投げ縄ツール",
+    };
+    header.createSpan({ text: titleMap[this.openPopover] || "ツール設定" });
+    const closeBtn = header.createEl("button", { cls: "pdf-sketch-popover-close" });
+    setIconWithFallback(closeBtn, "x", 14);
+    closeBtn.onclick = () => this.closeDockPopover();
+
+    if (this.openPopover === "pen") {
+      // ペンの種類（3列広いボタン）
+      pop.createDiv({ cls: "pdf-sketch-dock-section-title", text: "ペンの種類" });
+      const styleGrid = pop.createDiv({ cls: "pdf-sketch-style-grid" });
+      const styles = [
+        { id: "ballpen", label: "ボールペン", icon: "pen" },
+        { id: "fountain", label: "万年筆", icon: "feather" },
+        { id: "dashed", label: "点線ペン", icon: "dashed" },
+      ];
+      styles.forEach((st) => {
+        const b = styleGrid.createEl("button", {
+          cls: `pdf-sketch-style-btn${this.directPenStyle === st.id ? " is-active" : ""}`,
+        });
+        const ic = b.createSpan({ cls: "pdf-sketch-dock-tool-icon" });
+        setIconWithFallback(ic, st.icon, 15);
+        b.createSpan({ text: st.label });
+        b.onclick = () => {
+          this.directPenTool = "pen";
+          this.directPenStyle = st.id;
+          this.lastNonHighlighterStyle = st.id;
+          this.refreshDockUI();
+        };
+      });
+
+      // 太さ
+      const sizeHead = pop.createDiv({ cls: "pdf-sketch-dock-section-row" });
+      sizeHead.createSpan({ cls: "pdf-sketch-dock-section-title", text: "太さ" });
+      const sizeVal = sizeHead.createSpan({
+        cls: "pdf-sketch-dock-size-val",
+        text: `${this.directThicknessScale.toFixed(1)}x`,
+      });
+      const sizeRow = pop.createDiv({ cls: "pdf-sketch-dock-size-presets" });
+      [
+        { label: "細", scale: 0.65, dotPx: 4 },
+        { label: "中", scale: 1.0, dotPx: 7 },
+        { label: "太", scale: 1.85, dotPx: 11 },
+      ].forEach((sp) => {
+        const b = sizeRow.createEl("button", {
+          cls: `pdf-sketch-dock-size-btn${
+            Math.abs(this.directThicknessScale - sp.scale) < 0.08 ? " is-active" : ""
+          }`,
+        });
+        const dot = b.createSpan({ cls: "pdf-sketch-size-dot" });
+        dot.style.width = `${sp.dotPx}px`;
+        dot.style.height = `${sp.dotPx}px`;
+        b.createSpan({ text: sp.label });
+        b.onclick = () => {
+          this.directThicknessScale = sp.scale;
+          this.renderDockPopover();
+        };
+      });
+      const slider = pop.createEl("input", {
+        type: "range",
+        cls: "pdf-sketch-dock-slider",
+        attr: { min: "0.4", max: "3.2", step: "0.1" },
+      });
+      slider.value = String(this.directThicknessScale);
+      slider.oninput = () => {
+        this.directThicknessScale = parseFloat(slider.value) || 1.0;
+        sizeVal.setText(`${this.directThicknessScale.toFixed(1)}x`);
+      };
+
+      // カラーマイセット
+      pop.createDiv({ cls: "pdf-sketch-dock-section-title", text: "カラーマイセット" });
+      const setBar = pop.createDiv({ cls: "pdf-sketch-myset-bar" });
+      const setSelect = setBar.createEl("select", { cls: "pdf-sketch-myset-select" });
+      const sets = this.settings.penColorSets || DEFAULT_COLOR_SETS;
+      sets.forEach((s) => {
+        const opt = document.createElement("option");
+        opt.value = s.id;
+        opt.text = s.name;
+        setSelect.appendChild(opt);
+      });
+      const activeSet = this.getActiveColorSet();
+      setSelect.value = activeSet.id;
+      setSelect.onchange = async () => {
+        this.settings.activePenColorSetId = setSelect.value;
+        await this.saveSettings();
+        this.refreshQuickColorSlots();
+        this.renderDockPopover();
+      };
+
+      const addSetBtn = setBar.createEl("button", {
+        text: "＋セット",
+        cls: "pdf-sketch-myset-btn",
+        attr: { title: "新しいカラーマイセットを作成" },
+      });
+      if (sets.length > 1) {
+        const delSetBtn = setBar.createEl("button", {
+          text: "削除",
+          cls: "pdf-sketch-myset-btn",
+          attr: { title: "現在のマイセットを削除" },
+        });
+        delSetBtn.onclick = async () => {
+          this.settings.penColorSets = sets.filter((s) => s.id !== activeSet.id);
+          this.settings.activePenColorSetId = this.settings.penColorSets[0].id;
+          await this.saveSettings();
+          this.refreshQuickColorSlots();
+          this.renderDockPopover();
+          new Notice(`マイセット「${activeSet.name}」を削除しました`);
+        };
+      }
+
+      const newSetRow = pop.createDiv({ cls: "pdf-sketch-myset-create" });
+      newSetRow.style.display = "none";
+      const newSetInput = newSetRow.createEl("input", {
+        type: "text",
+        attr: { placeholder: "新しいセット名（例: 数学ノート）" },
+      });
+      const saveSetBtn = newSetRow.createEl("button", { text: "登録", cls: "mod-cta" });
+      addSetBtn.onclick = () => {
+        newSetRow.style.display = newSetRow.style.display === "none" ? "flex" : "none";
+        if (newSetRow.style.display === "flex") newSetInput.focus();
+      };
+      saveSetBtn.onclick = async () => {
+        const name = newSetInput.value.trim();
+        if (!name) return;
+        const newId = `set_${Date.now()}`;
+        this.settings.penColorSets.push({
+          id: newId,
+          name,
+          colors: [...activeSet.colors],
+        });
+        this.settings.activePenColorSetId = newId;
+        await this.saveSettings();
+        this.refreshQuickColorSlots();
+        this.renderDockPopover();
+        new Notice(`マイセット「${name}」を登録しました`);
+      };
+
+      // スウォッチ一覧＋色追加・削除
+      const swatchGrid = pop.createDiv({ cls: "pdf-sketch-dock-color-grid" });
+      activeSet.colors.forEach((c) => {
+        const sw = swatchGrid.createEl("button", {
+          cls: `pdf-sketch-color-swatch${
+            (this.directBaseColor || "").toLowerCase() === c.toLowerCase()
+              ? " is-active"
+              : ""
+          }`,
+        });
+        sw.style.background = c;
+        sw.onclick = () => {
+          this.directBaseColor = c;
+          this.refreshDockUI();
+        };
+      });
+
+      const addColorLabel = swatchGrid.createEl("label", {
+        cls: "pdf-sketch-color-swatch pdf-sketch-color-custom",
+        attr: { title: "好きな色を選んでマイセットに追加" },
+      });
+      const addColorInp = addColorLabel.createEl("input", {
+        type: "color",
+        cls: "pdf-sketch-color-picker-input",
+      });
+      addColorInp.value = this.directBaseColor || "#111111";
+      addColorInp.onchange = async () => {
+        const picked = addColorInp.value;
+        this.directBaseColor = picked;
+        if (!activeSet.colors.some((x) => x.toLowerCase() === picked.toLowerCase())) {
+          activeSet.colors.push(picked);
+          await this.saveSettings();
+        }
+        this.refreshDockUI();
+      };
+
+      if (activeSet.colors.length > 1) {
+        const rmColorBtn = pop.createEl("button", {
+          text: "選択中の色をこのセットから削除",
+          cls: "pdf-sketch-myset-rmcolor",
+        });
+        rmColorBtn.onclick = async () => {
+          const cur = (this.directBaseColor || "").toLowerCase();
+          const nextColors = activeSet.colors.filter((x) => x.toLowerCase() !== cur);
+          if (nextColors.length > 0 && nextColors.length !== activeSet.colors.length) {
+            activeSet.colors = nextColors;
+            this.directBaseColor = nextColors[0];
+            await this.saveSettings();
+            this.refreshDockUI();
+          }
+        };
+      }
+
+      // Apple Pencil 専用トグル
+      const pLabel = pop.createEl("label", { cls: "pdf-sketch-popover-check" });
+      const pCheck = pLabel.createEl("input", { type: "checkbox" });
+      pCheck.checked = this.directPencilOnly;
+      pLabel.appendText(" Pencilのみ描画（指でスクロール）");
+      pCheck.onchange = () => {
+        this.directPencilOnly = pCheck.checked;
+        this.updateAllInkCanvasInteractivity();
+      };
+    } else if (this.openPopover === "highlighter") {
+      const sizeHead = pop.createDiv({ cls: "pdf-sketch-dock-section-row" });
+      sizeHead.createSpan({ cls: "pdf-sketch-dock-section-title", text: "蛍光ペンの太さ" });
+      const sizeVal = sizeHead.createSpan({
+        cls: "pdf-sketch-dock-size-val",
+        text: `${this.highlighterThicknessScale.toFixed(1)}x`,
+      });
+      const sizeRow = pop.createDiv({ cls: "pdf-sketch-dock-size-presets" });
+      [
+        { label: "細", scale: 0.65, dotPx: 6 },
+        { label: "中", scale: 1.0, dotPx: 9 },
+        { label: "太", scale: 1.7, dotPx: 13 },
+      ].forEach((sp) => {
+        const b = sizeRow.createEl("button", {
+          cls: `pdf-sketch-dock-size-btn${
+            Math.abs(this.highlighterThicknessScale - sp.scale) < 0.08 ? " is-active" : ""
+          }`,
+        });
+        const dot = b.createSpan({ cls: "pdf-sketch-size-dot" });
+        dot.style.width = `${sp.dotPx}px`;
+        dot.style.height = `${sp.dotPx}px`;
+        b.createSpan({ text: sp.label });
+        b.onclick = () => {
+          this.highlighterThicknessScale = sp.scale;
+          this.renderDockPopover();
+        };
+      });
+      const slider = pop.createEl("input", {
+        type: "range",
+        cls: "pdf-sketch-dock-slider",
+        attr: { min: "0.4", max: "2.8", step: "0.1" },
+      });
+      slider.value = String(this.highlighterThicknessScale);
+      slider.oninput = () => {
+        this.highlighterThicknessScale = parseFloat(slider.value) || 1.0;
+        sizeVal.setText(`${this.highlighterThicknessScale.toFixed(1)}x`);
+      };
+
+      pop.createDiv({ cls: "pdf-sketch-dock-section-title", text: "蛍光カラーセット" });
+      const hlColors = this.settings.highlightColors || DEFAULT_HIGHLIGHT_COLORS;
+      const swatchGrid = pop.createDiv({ cls: "pdf-sketch-dock-color-grid" });
+      hlColors.forEach((c) => {
+        const sw = swatchGrid.createEl("button", {
+          cls: `pdf-sketch-color-swatch${
+            (this.directHighlightColor || "").toLowerCase() === c.toLowerCase()
+              ? " is-active"
+              : ""
+          }`,
+        });
+        sw.style.background = c;
+        sw.onclick = () => {
+          this.directHighlightColor = c;
+          this.refreshDockUI();
+        };
+      });
+      const addLabel = swatchGrid.createEl("label", {
+        cls: "pdf-sketch-color-swatch pdf-sketch-color-custom",
+        attr: { title: "蛍光色を追加" },
+      });
+      const addInp = addLabel.createEl("input", {
+        type: "color",
+        cls: "pdf-sketch-color-picker-input",
+      });
+      addInp.value = this.directHighlightColor || "#facc15";
+      addInp.onchange = async () => {
+        this.directHighlightColor = addInp.value;
+        if (!hlColors.some((x) => x.toLowerCase() === addInp.value.toLowerCase())) {
+          hlColors.push(addInp.value);
+          this.settings.highlightColors = hlColors;
+          await this.saveSettings();
+        }
+        this.refreshDockUI();
+      };
+    } else if (this.openPopover === "eraser") {
+      pop.createDiv({ cls: "pdf-sketch-dock-section-title", text: "消しゴムの種類" });
+      const modeRow = pop.createDiv({ cls: "pdf-sketch-eraser-modes" });
+      [
+        { id: "stroke", label: "ストローク全体" },
+        { id: "partial", label: "部分消しゴム" },
+      ].forEach((m) => {
+        const b = modeRow.createEl("button", {
+          text: m.label,
+          cls: `pdf-sketch-eraser-mode-btn${this.eraserMode === m.id ? " is-active" : ""}`,
+        });
+        b.onclick = () => {
+          this.eraserMode = m.id;
+          this.renderDockPopover();
+        };
+      });
+
+      const hlCheckLabel = pop.createEl("label", { cls: "pdf-sketch-popover-check" });
+      const hlCheck = hlCheckLabel.createEl("input", { type: "checkbox" });
+      hlCheck.checked = this.eraserHighlighterOnly;
+      hlCheckLabel.appendText(" 蛍光マーカーのみ消去");
+      hlCheck.onchange = () => {
+        this.eraserHighlighterOnly = hlCheck.checked;
+      };
+
+      pop.createDiv({ cls: "pdf-sketch-dock-section-title", text: "消しゴムサイズ" });
+      const sizeRow = pop.createDiv({ cls: "pdf-sketch-dock-size-presets" });
+      [
+        { label: "小", scale: 0.7, dotPx: 6 },
+        { label: "中", scale: 1.0, dotPx: 10 },
+        { label: "大", scale: 2.0, dotPx: 14 },
+      ].forEach((sp) => {
+        const b = sizeRow.createEl("button", {
+          cls: `pdf-sketch-dock-size-btn${
+            Math.abs(this.eraserSizeScale - sp.scale) < 0.08 ? " is-active" : ""
+          }`,
+        });
+        const dot = b.createSpan({ cls: "pdf-sketch-size-dot" });
+        dot.style.width = `${sp.dotPx}px`;
+        dot.style.height = `${sp.dotPx}px`;
+        b.createSpan({ text: sp.label });
+        b.onclick = () => {
+          this.eraserSizeScale = sp.scale;
+          this.renderDockPopover();
+        };
+      });
+
+      const clearAllBtn = pop.createEl("button", {
+        text: "🗑 書き込みをすべて消去",
+        cls: "pdf-sketch-clear-all-btn",
+      });
+      clearAllBtn.onclick = () => {
+        this.closeDockPopover();
+        this.clearActivePdfInk();
+      };
+    } else if (this.openPopover === "lasso") {
+      pop.createDiv({ cls: "pdf-sketch-dock-section-title", text: "囲んで選択する対象" });
+      const sLabel = pop.createEl("label", { cls: "pdf-sketch-popover-check" });
+      const sCheck = sLabel.createEl("input", { type: "checkbox" });
+      sCheck.checked = this.lassoIncludeStrokes;
+      sLabel.appendText(" 手書きストロークを選択");
+      sCheck.onchange = () => {
+        this.lassoIncludeStrokes = sCheck.checked;
+      };
+
+      const iLabel = pop.createEl("label", { cls: "pdf-sketch-popover-check" });
+      const iCheck = iLabel.createEl("input", { type: "checkbox" });
+      iCheck.checked = this.lassoIncludeImages;
+      iLabel.appendText(" 配置した画像を選択");
+      iCheck.onchange = () => {
+        this.lassoIncludeImages = iCheck.checked;
+      };
+
+      const pasteBtn = pop.createEl("button", {
+        text: "📋 コピーした要素をここへ貼り付け",
+        cls: "mod-cta pdf-sketch-lasso-paste-btn",
+      });
+      pasteBtn.onclick = async () => {
+        this.closeDockPopover();
+        await this.pasteLassoClipboardToActiveTarget();
+      };
+    }
   }
 
   refreshDockUI() {
@@ -2679,13 +3383,59 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     if (!supported && this.directWriteMode) {
       this.directWriteMode = false;
+      this.openPopover = null;
     }
 
-    this.dockCropBtn?.toggleClass("is-dimmed", !supported);
-    this.dockWriteBtn?.toggleClass("is-dimmed", !supported);
-    this.dockImageBtn?.toggleClass("is-dimmed", !(kind === "goodnotes" || kind === "md"));
-    this.dockWriteBtn?.toggleClass("is-active", supported && this.directWriteMode);
-    this.penSubBarEl?.toggleClass("is-open", supported && this.directWriteMode);
+    if (this.dockModeObj) {
+      setIconWithFallback(
+        this.dockModeObj.ic,
+        this.directWriteMode ? "edit-3" : "book-open",
+        17
+      );
+      this.dockModeObj.lbl.setText(this.directWriteMode ? "編集" : "閲覧");
+      this.dockModeObj.btn.toggleClass("is-dimmed", !supported);
+      this.dockModeObj.btn.toggleClass("is-active", supported && this.directWriteMode);
+    }
+
+    const penActive =
+      supported &&
+      this.directWriteMode &&
+      this.directPenTool === "pen" &&
+      this.directPenStyle !== "highlighter";
+    const hlActive =
+      supported &&
+      this.directWriteMode &&
+      this.directPenTool === "pen" &&
+      this.directPenStyle === "highlighter";
+    const eraserActive =
+      supported && this.directWriteMode && this.directPenTool === "eraser";
+    const lassoActive =
+      supported && this.directWriteMode && this.directPenTool === "lasso";
+
+    this.dockPenObj?.btn.toggleClass("is-dimmed", !supported);
+    this.dockPenObj?.btn.toggleClass("is-active", penActive);
+    if (this.dockPenColorBar) {
+      this.dockPenColorBar.style.background = this.directBaseColor || "#111111";
+    }
+
+    this.dockHighlightObj?.btn.toggleClass("is-dimmed", !supported);
+    this.dockHighlightObj?.btn.toggleClass("is-active", hlActive);
+    if (this.dockHighlightColorBar) {
+      this.dockHighlightColorBar.style.background =
+        this.directHighlightColor || "#facc15";
+    }
+
+    this.dockEraserObj?.btn.toggleClass("is-dimmed", !supported);
+    this.dockEraserObj?.btn.toggleClass("is-active", eraserActive);
+
+    this.dockLassoObj?.btn.toggleClass("is-dimmed", !supported);
+    this.dockLassoObj?.btn.toggleClass("is-active", lassoActive);
+
+    this.dockImageObj?.btn.toggleClass("is-dimmed", !supported);
+    this.dockCropObj?.btn.toggleClass("is-dimmed", !supported);
+
+    this.refreshQuickColorSlots();
+    this.renderDockPopover();
   }
 
   toggleDirectWriteMode(forceState = null) {
@@ -2704,9 +3454,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     new Notice(
       this.directWriteMode
         ? this.directPencilOnly
-          ? "ペン書き込み ON（Pencilで描画・指でスクロール）"
-          : "ペン書き込み ON"
-        : "ペン書き込み OFF"
+          ? "ペン編集 ON（Pencilで描画・指でスクロール）"
+          : "ペン編集 ON"
+        : "閲覧モード（書き込みロック）"
     );
   }
 
@@ -2813,7 +3563,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   }
 
   // =========================================================================
-  // PDF 直接書き込み（ペン種別・太さ・色・投げ縄・ホールド直線化）
+  // PDF 直接書き込み・画像配置・4隅投げ縄（すべてのPDF対応）
   // =========================================================================
   getInkFilePath(pdfFile) {
     const folder = (this.settings.noteFolder || "PDF Notes").trim();
@@ -2829,7 +3579,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     const inkPath = this.getInkFilePath(pdfFile);
     const existing = this.app.vault.getAbstractFileByPath(inkPath);
-    let data = { version: 1, pages: {} };
+    let data = { version: 1, pages: {}, pageImages: {} };
     if (existing instanceof TFile) {
       try {
         const raw = await this.app.vault.read(existing);
@@ -2839,6 +3589,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         }
       } catch (_) {}
     }
+    if (!data.pages || typeof data.pages !== "object") data.pages = {};
+    if (!data.pageImages || typeof data.pageImages !== "object") data.pageImages = {};
     this.inkCache.set(pdfFile.path, data);
     return data;
   }
@@ -2872,6 +3624,105 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
   }
 
+  getVisiblePdfPageEl() {
+    const root = this.getActivePdfRoot();
+    if (!root) return null;
+    const pages = Array.from(root.querySelectorAll(".page[data-page-number]"));
+    if (!pages.length) return null;
+    const midY = window.innerHeight / 2;
+    let best = pages[0];
+    let bestDist = Infinity;
+    for (const p of pages) {
+      const r = p.getBoundingClientRect();
+      if (r.width < 20 || r.height < 20) continue;
+      const d = Math.abs(r.top + r.height / 2 - midY);
+      if (d < bestDist) {
+        bestDist = d;
+        best = p;
+      }
+    }
+    return best;
+  }
+
+  async insertImageIntoActivePdfPage(imgFile, targetPageEl = null) {
+    const pdfFile = this.getActivePdfFile();
+    if (!pdfFile) return;
+    await this.syncDirectInkOverlays();
+
+    const pageEl = targetPageEl || this.getVisiblePdfPageEl();
+    if (!pageEl) {
+      new Notice("PDFのページ領域を取得できませんでした。");
+      return;
+    }
+    const pageNumber = pageEl.getAttribute("data-page-number") || "1";
+    const inkData = await this.loadInkData(pdfFile);
+    if (!inkData.pageImages[pageNumber]) inkData.pageImages[pageNumber] = [];
+
+    const w = pageEl.clientWidth || 600;
+    const h = pageEl.clientHeight || 840;
+    const pageAspect = h / w;
+
+    let imgW = 0.44;
+    let imgH = 0.32;
+    try {
+      const imgEl = await this.getTemplateImage(imgFile);
+      if (imgEl && imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+        const imgAspect = imgEl.naturalHeight / imgEl.naturalWidth;
+        imgH = imgW * (imgAspect / pageAspect);
+        if (imgH > 0.7) {
+          const f = 0.7 / imgH;
+          imgH *= f;
+          imgW *= f;
+        }
+      }
+    } catch (_) {}
+
+    this.pushPdfUndo(
+      pdfFile.path,
+      pageNumber,
+      inkData.pages[pageNumber] || [],
+      inkData.pageImages[pageNumber]
+    );
+    const imgIdx = inkData.pageImages[pageNumber].length;
+    inkData.pageImages[pageNumber].push({
+      id: `img_${Date.now()}`,
+      path: imgFile.path,
+      x: Math.max(0.05, (1 - imgW) / 2),
+      y: Math.max(0.05, (1 - imgH) / 2),
+      w: imgW,
+      h: imgH,
+    });
+
+    this.directWriteMode = true;
+    this.directPenTool = "lasso";
+    this.closeDockPopover();
+    this.refreshDockUI();
+    await this.syncDirectInkOverlays();
+
+    const inkCanvas = pageEl.querySelector("canvas.pdf-direct-ink-canvas");
+    if (inkCanvas && typeof inkCanvas._selectPdfItems === "function") {
+      inkCanvas._selectPdfItems(new Set(), new Set([imgIdx]));
+    }
+    this.scheduleSaveInk(pdfFile);
+    new Notice(`PDF p.${pageNumber} に画像を追加しました（4隅の○でサイズ変更可）`);
+  }
+
+  pushPdfUndo(pdfPath, pageNumber, strokes, images = []) {
+    this.directUndoStack.push({
+      pdfPath,
+      pageNumber,
+      strokesSnapshot: (strokes || []).map((s) => ({
+        ...s,
+        points: s.points.map((p) => ({ ...p })),
+      })),
+      imagesSnapshot: (images || []).map((im) => ({ ...im })),
+    });
+    this.directRedoStack = [];
+    if (this.directUndoStack.length > 35) {
+      this.directUndoStack.shift();
+    }
+  }
+
   async syncDirectInkOverlays() {
     const pdfFile = this.getActivePdfFile();
     if (!pdfFile) return;
@@ -2890,6 +3741,13 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       const cssH = pageEl.clientHeight;
       if (cssW < 20 || cssH < 20) continue;
 
+      let imgCanvas = pageEl.querySelector("canvas.pdf-direct-img-canvas");
+      if (!imgCanvas) {
+        imgCanvas = document.createElement("canvas");
+        imgCanvas.className = "pdf-direct-img-canvas";
+        pageEl.appendChild(imgCanvas);
+      }
+
       let canvas = pageEl.querySelector("canvas.pdf-direct-ink-canvas");
       if (!canvas) {
         canvas = document.createElement("canvas");
@@ -2900,6 +3758,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
       canvas._pdfFile = pdfFile;
       canvas._pageNumber = pageNumber;
+      canvas._imgCanvas = imgCanvas;
 
       const dpr = window.devicePixelRatio || 1;
       const needResize =
@@ -2909,13 +3768,46 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         canvas._cssW = cssW;
         canvas._cssH = cssH;
         canvas._dpr = dpr;
+        imgCanvas._cssW = cssW;
+        imgCanvas._cssH = cssH;
+        imgCanvas._dpr = dpr;
+        imgCanvas.width = Math.round(cssW * dpr);
+        imgCanvas.height = Math.round(cssH * dpr);
         canvas.width = Math.round(cssW * dpr);
         canvas.height = Math.round(cssH * dpr);
       }
 
       this.applyCanvasInteractivity(canvas);
+      await this.renderPdfPageImages(imgCanvas, inkData.pageImages[pageNumber] || []);
       this.renderPageInkCanvas(canvas, inkData.pages[pageNumber] || []);
     }
+  }
+
+  async renderPdfPageImages(imgCanvas, images) {
+    if (!imgCanvas) return;
+    const ctx = imgCanvas.getContext("2d");
+    if (!ctx) return;
+    const dpr = imgCanvas._dpr || window.devicePixelRatio || 1;
+    const w = imgCanvas._cssW || imgCanvas.clientWidth || 1;
+    const h = imgCanvas._cssH || imgCanvas.clientHeight || 1;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    for (const imgObj of images || []) {
+      const f = this.app.vault.getAbstractFileByPath(imgObj.path);
+      if (!(f instanceof TFile)) continue;
+      try {
+        const el = await this.pluginGetTemplateImageSafe(f);
+        if (el) {
+          ctx.drawImage(el, imgObj.x * w, imgObj.y * h, imgObj.w * w, imgObj.h * h);
+        }
+      } catch (_) {}
+    }
+  }
+
+  async pluginGetTemplateImageSafe(f) {
+    return await this.getTemplateImage(f);
   }
 
   applyCanvasInteractivity(canvas) {
@@ -2970,9 +3862,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     if (lassoPts && lassoPts.length > 1) {
       drawLassoOverlay(ctx, lassoPts, mapX, mapY);
     }
-    if (canvas._pdfSelection && canvas._pdfSelection.boundsNorm) {
+    if (canvas._pdfSelection?.boundsNorm) {
       const b = canvas._pdfSelection.boundsNorm;
-      drawSelectionRectAndHandle(ctx, {
+      drawSelectionRectAndHandles(ctx, {
         x: b.minX * w,
         y: b.minY * h,
         w: Math.max(16, (b.maxX - b.minX) * w),
@@ -2990,6 +3882,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     let lassoPts = null;
     let dragMode = null;
     let dragLastPt = null;
+    let resizeStartBounds = null;
+    let resizeSnapshot = null;
 
     const getNormPos = (e) => {
       const r = canvas.getBoundingClientRect();
@@ -3000,31 +3894,57 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       };
     };
 
-    const getPageStrokes = () => {
+    const getPageInfo = () => {
       const pdfFile = canvas._pdfFile;
       const pageNumber = canvas._pageNumber;
       if (!pdfFile || !pageNumber) return null;
       let data = this.inkCache.get(pdfFile.path);
       if (!data) {
-        data = { version: 1, pages: {} };
+        data = { version: 1, pages: {}, pageImages: {} };
         this.inkCache.set(pdfFile.path, data);
       }
-      if (!data.pages[pageNumber]) {
-        data.pages[pageNumber] = [];
-      }
-      return { pdfFile, pageNumber, data, strokes: data.pages[pageNumber] };
+      if (!data.pages[pageNumber]) data.pages[pageNumber] = [];
+      if (!data.pageImages) data.pageImages = {};
+      if (!data.pageImages[pageNumber]) data.pageImages[pageNumber] = [];
+      return {
+        pdfFile,
+        pageNumber,
+        data,
+        strokes: data.pages[pageNumber],
+        images: data.pageImages[pageNumber],
+      };
     };
 
-    const pushUndo = (pdfPath, pageNumber, strokes) => {
-      this.directUndoStack.push({
-        pdfPath,
-        pageNumber,
-        snapshot: strokes.map((s) => ({ ...s, points: s.points.map((p) => ({ ...p })) })),
+    const computeBounds = (info, strokeIndices, imageIndices) => {
+      let minX = Infinity,
+        minY = Infinity,
+        maxX = -Infinity,
+        maxY = -Infinity;
+      strokeIndices.forEach((idx) => {
+        const s = info.strokes[idx];
+        if (!s) return;
+        for (const p of s.points) {
+          if (p.x < minX) minX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y > maxY) maxY = p.y;
+        }
       });
-      this.directRedoStack = [];
-      if (this.directUndoStack.length > 35) {
-        this.directUndoStack.shift();
-      }
+      imageIndices.forEach((idx) => {
+        const im = info.images[idx];
+        if (!im) return;
+        if (im.x < minX) minX = im.x;
+        if (im.y < minY) minY = im.y;
+        if (im.x + im.w > maxX) maxX = im.x + im.w;
+        if (im.y + im.h > maxY) maxY = im.y + im.h;
+      });
+      if (!isFinite(minX)) return null;
+      return {
+        minX: Math.max(0, minX - 0.015),
+        minY: Math.max(0, minY - 0.012),
+        maxX: Math.min(1, maxX + 0.015),
+        maxY: Math.min(1, maxY + 0.012),
+      };
     };
 
     const clearCanvasSelection = () => {
@@ -3035,70 +3955,158 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
     };
 
-    const showCanvasSelection = (info, indices) => {
+    const positionPdfBar = () => {
+      if (!canvas._pdfSelection || !canvas._selBarEl) return;
+      const w = canvas._cssW || canvas.clientWidth || 400;
+      const h = canvas._cssH || canvas.clientHeight || 500;
+      const b = canvas._pdfSelection.boundsNorm;
+      positionBarNearBox(
+        canvas._selBarEl,
+        { x: b.minX * w, y: b.minY * h, w: (b.maxX - b.minX) * w, h: (b.maxY - b.minY) * h },
+        w,
+        h
+      );
+    };
+
+    const showCanvasSelection = (strokeIndices, imageIndices) => {
+      const info = getPageInfo();
+      if (!info) return;
       clearCanvasSelection();
-      let minX = Infinity,
-        minY = Infinity,
-        maxX = -Infinity,
-        maxY = -Infinity;
-      indices.forEach((idx) => {
-        const s = info.strokes[idx];
-        if (!s) return;
-        for (const p of s.points) {
-          if (p.x < minX) minX = p.x;
-          if (p.y < minY) minY = p.y;
-          if (p.x > maxX) maxX = p.x;
-          if (p.y > maxY) maxY = p.y;
-        }
-      });
-      if (!isFinite(minX)) return;
-      const boundsNorm = {
-        minX: Math.max(0, minX - 0.015),
-        minY: Math.max(0, minY - 0.012),
-        maxX: Math.min(1, maxX + 0.015),
-        maxY: Math.min(1, maxY + 0.012),
-      };
-      canvas._pdfSelection = { indices, boundsNorm };
+      const boundsNorm = computeBounds(info, strokeIndices, imageIndices);
+      if (!boundsNorm) return;
+      canvas._pdfSelection = { strokeIndices, imageIndices, boundsNorm };
 
       const pageEl = canvas.parentElement;
       if (pageEl) {
-        const bar = pageEl.createDiv({ cls: "gnote-selection-bar" });
-        canvas._selBarEl = bar;
-        bar.addEventListener("pointerdown", (ev) => ev.stopPropagation());
-        const w = canvas._cssW || canvas.clientWidth || 400;
-        const h = canvas._cssH || canvas.clientHeight || 500;
-        bar.style.left = `${Math.round(Math.max(6, boundsNorm.minX * w))}px`;
-        bar.style.top = `${Math.round(Math.max(6, boundsNorm.minY * h - 38))}px`;
-
-        bar.createEl("button", { text: "色変更" }).onclick = () => {
-          pushUndo(info.pdfFile.path, info.pageNumber, info.strokes);
-          indices.forEach((idx) => {
-            if (info.strokes[idx]) info.strokes[idx].color = this.directBaseColor;
+        const copySel = () => {
+          const cur = getPageInfo();
+          if (!cur || !canvas._pdfSelection) return;
+          const b = canvas._pdfSelection.boundsNorm;
+          const strokes = [];
+          canvas._pdfSelection.strokeIndices.forEach((idx) => {
+            const s = cur.strokes[idx];
+            if (s) {
+              strokes.push({
+                ...s,
+                points: s.points.map((p) => ({ ...p, x: p.x - b.minX, y: p.y - b.minY })),
+              });
+            }
           });
-          this.renderPageInkCanvas(canvas, info.strokes);
-          this.scheduleSaveInk(info.pdfFile);
+          const images = [];
+          canvas._pdfSelection.imageIndices.forEach((idx) => {
+            const im = cur.images[idx];
+            if (im) images.push({ ...im, x: im.x - b.minX, y: im.y - b.minY });
+          });
+          this.lassoClipboard = { type: "selection", strokes, images };
         };
-        bar.createEl("button", { text: "削除" }).onclick = () => {
-          pushUndo(info.pdfFile.path, info.pageNumber, info.strokes);
-          info.data.pages[info.pageNumber] = info.strokes.filter(
-            (_, idx) => !indices.has(idx)
+
+        const deleteSel = () => {
+          const cur = getPageInfo();
+          if (!cur || !canvas._pdfSelection) return;
+          this.pushPdfUndo(cur.pdfFile.path, cur.pageNumber, cur.strokes, cur.images);
+          cur.data.pages[cur.pageNumber] = cur.strokes.filter(
+            (_, idx) => !canvas._pdfSelection.strokeIndices.has(idx)
+          );
+          cur.data.pageImages[cur.pageNumber] = cur.images.filter(
+            (_, idx) => !canvas._pdfSelection.imageIndices.has(idx)
           );
           clearCanvasSelection();
-          this.renderPageInkCanvas(canvas, info.data.pages[info.pageNumber]);
-          this.scheduleSaveInk(info.pdfFile);
+          this.renderPdfPageImages(canvas._imgCanvas, cur.data.pageImages[cur.pageNumber]);
+          this.renderPageInkCanvas(canvas, cur.data.pages[cur.pageNumber]);
+          this.scheduleSaveInk(cur.pdfFile);
         };
-        bar.createEl("button", { text: "✕" }).onclick = () => {
-          clearCanvasSelection();
-          this.renderPageInkCanvas(canvas, info.strokes);
-        };
+
+        canvas._selBarEl = createGoodNotesSelectionBar(pageEl, {
+          plugin: this,
+          hasStrokes: strokeIndices.size > 0,
+          hasImages: imageIndices.size > 0,
+          onScaleFactor: (factor) => {
+            const cur = getPageInfo();
+            if (!cur || !canvas._pdfSelection) return;
+            const b = canvas._pdfSelection.boundsNorm;
+            const cx = (b.minX + b.maxX) / 2;
+            const cy = (b.minY + b.maxY) / 2;
+            this.pushPdfUndo(cur.pdfFile.path, cur.pageNumber, cur.strokes, cur.images);
+            canvas._pdfSelection.strokeIndices.forEach((idx) => {
+              const s = cur.strokes[idx];
+              if (!s) return;
+              s.points.forEach((p) => {
+                p.x = cx + (p.x - cx) * factor;
+                p.y = cy + (p.y - cy) * factor;
+              });
+              s.widthNorm = Math.min(0.08, Math.max(0.001, (s.widthNorm || 0.0032) * factor));
+            });
+            canvas._pdfSelection.imageIndices.forEach((idx) => {
+              const im = cur.images[idx];
+              if (!im) return;
+              im.x = cx + (im.x - cx) * factor;
+              im.y = cy + (im.y - cy) * factor;
+              im.w = Math.max(0.04, im.w * factor);
+              im.h = Math.max(0.04, im.h * factor);
+            });
+            const nextB = computeBounds(
+              cur,
+              canvas._pdfSelection.strokeIndices,
+              canvas._pdfSelection.imageIndices
+            );
+            if (nextB) canvas._pdfSelection.boundsNorm = nextB;
+            this.renderPdfPageImages(canvas._imgCanvas, cur.images);
+            this.renderPageInkCanvas(canvas, cur.strokes);
+            positionPdfBar();
+            this.scheduleSaveInk(cur.pdfFile);
+          },
+          onStrokeWidthFactor: (factor) => {
+            const cur = getPageInfo();
+            if (!cur || !canvas._pdfSelection) return;
+            this.pushPdfUndo(cur.pdfFile.path, cur.pageNumber, cur.strokes, cur.images);
+            canvas._pdfSelection.strokeIndices.forEach((idx) => {
+              const s = cur.strokes[idx];
+              if (s) s.widthNorm = Math.min(0.08, Math.max(0.001, (s.widthNorm || 0.0032) * factor));
+            });
+            this.renderPageInkCanvas(canvas, cur.strokes);
+            this.scheduleSaveInk(cur.pdfFile);
+          },
+          onRecolor: (color) => {
+            const cur = getPageInfo();
+            if (!cur || !canvas._pdfSelection) return;
+            this.pushPdfUndo(cur.pdfFile.path, cur.pageNumber, cur.strokes, cur.images);
+            canvas._pdfSelection.strokeIndices.forEach((idx) => {
+              if (cur.strokes[idx]) cur.strokes[idx].color = color;
+            });
+            this.renderPageInkCanvas(canvas, cur.strokes);
+            this.scheduleSaveInk(cur.pdfFile);
+          },
+          onCopy: () => {
+            copySel();
+            new Notice("コピーしました（「投げ縄」メニューから貼り付けできます）");
+          },
+          onCut: () => {
+            copySel();
+            deleteSel();
+            new Notice("切り取りました");
+          },
+          onDuplicate: () => {
+            copySel();
+            this.pasteClipboardToPdfPage(canvas, 0.03, 0.03);
+          },
+          onDelete: deleteSel,
+          onClose: () => {
+            const cur = getPageInfo();
+            clearCanvasSelection();
+            if (cur) this.renderPageInkCanvas(canvas, cur.strokes);
+          },
+        });
+        positionPdfBar();
       }
       this.renderPageInkCanvas(canvas, info.strokes);
     };
 
+    canvas._selectPdfItems = showCanvasSelection;
+
     const straightener = createHoldStraightener({
       onStraighten: (startPt, currentPt) => {
         if (!activeStroke) return;
-        const info = getPageStrokes();
+        const info = getPageInfo();
         if (!info) return;
         const w = canvas._cssW || canvas.clientWidth || 1;
         const h = canvas._cssH || canvas.clientHeight || 1;
@@ -3112,14 +4120,15 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     const eraseNear = (info, normPt) => {
       const w = canvas._cssW || canvas.clientWidth || 1;
       const h = canvas._cssH || canvas.clientHeight || 1;
-      const radius = 14 * (this.directThicknessScale || 1);
-      const before = info.strokes.length;
-      info.data.pages[info.pageNumber] = info.strokes.filter(
-        (s) => !hitTestStrokeSegments(s.points, normPt.x, normPt.y, radius, w, h)
-      );
-      if (info.data.pages[info.pageNumber].length !== before) {
+      const radius = 14 * (this.eraserSizeScale || 1);
+      const res = applyEraserToStrokes(info.strokes, normPt.x, normPt.y, radius, w, h, {
+        mode: this.eraserMode,
+        highlighterOnly: this.eraserHighlighterOnly,
+      });
+      if (res.changed) {
+        info.data.pages[info.pageNumber] = res.strokes;
         erasedSomething = true;
-        this.renderPageInkCanvas(canvas, info.data.pages[info.pageNumber]);
+        this.renderPageInkCanvas(canvas, res.strokes);
       }
     };
 
@@ -3127,24 +4136,52 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       if (!this.directWriteMode) return;
       if (this.directPencilOnly && e.pointerType !== "pen") return;
 
+      this.closeDockPopover();
       e.preventDefault();
       e.stopPropagation();
       try {
         canvas.setPointerCapture(e.pointerId);
       } catch (_) {}
 
-      const info = getPageStrokes();
+      const info = getPageInfo();
       if (!info) return;
 
       activePointerId = e.pointerId;
       const pt = getNormPos(e);
+      const w = canvas._cssW || canvas.clientWidth || 1;
+      const h = canvas._cssH || canvas.clientHeight || 1;
 
       if (canvas._pdfSelection?.boundsNorm) {
         const b = canvas._pdfSelection.boundsNorm;
-        if (pt.x >= b.minX && pt.x <= b.maxX && pt.y >= b.minY && pt.y <= b.maxY) {
+        const hit = hitTestSelectionBox(
+          { x: b.minX * w, y: b.minY * h, w: (b.maxX - b.minX) * w, h: (b.maxY - b.minY) * h },
+          pt.x * w,
+          pt.y * h
+        );
+        if (hit === "move") {
           dragMode = "move";
           dragLastPt = pt;
-          pushUndo(info.pdfFile.path, info.pageNumber, info.strokes);
+          this.pushPdfUndo(info.pdfFile.path, info.pageNumber, info.strokes, info.images);
+          return;
+        }
+        if (hit) {
+          dragMode = hit;
+          resizeStartBounds = { ...b };
+          this.pushPdfUndo(info.pdfFile.path, info.pageNumber, info.strokes, info.images);
+          resizeSnapshot = { strokes: new Map(), images: new Map() };
+          canvas._pdfSelection.strokeIndices.forEach((idx) => {
+            const s = info.strokes[idx];
+            if (s) {
+              resizeSnapshot.strokes.set(idx, {
+                widthNorm: s.widthNorm || 0.0032,
+                points: s.points.map((p) => ({ ...p })),
+              });
+            }
+          });
+          canvas._pdfSelection.imageIndices.forEach((idx) => {
+            const im = info.images[idx];
+            if (im) resizeSnapshot.images.set(idx, { ...im });
+          });
           return;
         }
       }
@@ -3158,14 +4195,14 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
 
       if (this.directPenTool === "eraser") {
-        pushUndo(info.pdfFile.path, info.pageNumber, info.strokes);
+        this.pushPdfUndo(info.pdfFile.path, info.pageNumber, info.strokes, info.images);
         erasedSomething = false;
         eraseNear(info, pt);
         return;
       }
 
       const cfg = this.getActivePenConfig();
-      pushUndo(info.pdfFile.path, info.pageNumber, info.strokes);
+      this.pushPdfUndo(info.pdfFile.path, info.pageNumber, info.strokes, info.images);
       activeStroke = {
         tool: cfg.tool,
         penStyle: cfg.penStyle,
@@ -3183,43 +4220,80 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       e.preventDefault();
       e.stopPropagation();
 
-      const info = getPageStrokes();
+      const info = getPageInfo();
       if (!info) return;
       const pt = getNormPos(e);
+      const w = canvas._cssW || canvas.clientWidth || 1;
+      const h = canvas._cssH || canvas.clientHeight || 1;
 
       if (dragMode === "move" && canvas._pdfSelection && dragLastPt) {
         const dx = pt.x - dragLastPt.x;
         const dy = pt.y - dragLastPt.y;
         dragLastPt = pt;
-        canvas._pdfSelection.indices.forEach((idx) => {
+        canvas._pdfSelection.strokeIndices.forEach((idx) => {
           const s = info.strokes[idx];
-          if (!s) return;
-          for (const p of s.points) {
-            p.x += dx;
-            p.y += dy;
-          }
+          if (s) s.points.forEach((p) => { p.x += dx; p.y += dy; });
+        });
+        canvas._pdfSelection.imageIndices.forEach((idx) => {
+          const im = info.images[idx];
+          if (im) { im.x += dx; im.y += dy; }
         });
         canvas._pdfSelection.boundsNorm.minX += dx;
         canvas._pdfSelection.boundsNorm.maxX += dx;
         canvas._pdfSelection.boundsNorm.minY += dy;
         canvas._pdfSelection.boundsNorm.maxY += dy;
-        if (canvas._selBarEl) {
-          const w = canvas._cssW || canvas.clientWidth || 400;
-          const h = canvas._cssH || canvas.clientHeight || 500;
-          canvas._selBarEl.style.left = `${Math.round(
-            Math.max(6, canvas._pdfSelection.boundsNorm.minX * w)
-          )}px`;
-          canvas._selBarEl.style.top = `${Math.round(
-            Math.max(6, canvas._pdfSelection.boundsNorm.minY * h - 38)
-          )}px`;
+        if (canvas._pdfSelection.imageIndices.size > 0) {
+          this.renderPdfPageImages(canvas._imgCanvas, info.images);
         }
+        positionPdfBar();
+        this.renderPageInkCanvas(canvas, info.strokes);
+        return;
+      }
+
+      if (dragMode && canvas._pdfSelection && resizeSnapshot && resizeStartBounds) {
+        const scaled = scaleBoundsWithHandle(resizeStartBounds, dragMode, pt.x, pt.y, 0.03, 0.03);
+        const lockAspect =
+          canvas._pdfSelection.imageIndices.size > 0 &&
+          canvas._pdfSelection.strokeIndices.size === 0;
+        const uniform = Math.max(scaled.fx, scaled.fy);
+        const fx = lockAspect ? uniform : scaled.fx;
+        const fy = lockAspect ? uniform : scaled.fy;
+        const widthFactor = (fx + fy) / 2;
+
+        resizeSnapshot.strokes.forEach((orig, idx) => {
+          const s = info.strokes[idx];
+          if (!s) return;
+          s.points = orig.points.map((p) => ({
+            ...p,
+            x: scaled.anchorX + (p.x - scaled.anchorX) * fx,
+            y: scaled.anchorY + (p.y - scaled.anchorY) * fy,
+          }));
+          s.widthNorm = Math.min(0.08, Math.max(0.001, orig.widthNorm * widthFactor));
+        });
+        resizeSnapshot.images.forEach((origIm, idx) => {
+          const im = info.images[idx];
+          if (!im) return;
+          im.x = scaled.anchorX + (origIm.x - scaled.anchorX) * fx;
+          im.y = scaled.anchorY + (origIm.y - scaled.anchorY) * fy;
+          im.w = origIm.w * fx;
+          im.h = origIm.h * fy;
+        });
+
+        const nextB = computeBounds(
+          info,
+          canvas._pdfSelection.strokeIndices,
+          canvas._pdfSelection.imageIndices
+        );
+        if (nextB) canvas._pdfSelection.boundsNorm = nextB;
+        if (canvas._pdfSelection.imageIndices.size > 0) {
+          this.renderPdfPageImages(canvas._imgCanvas, info.images);
+        }
+        positionPdfBar();
         this.renderPageInkCanvas(canvas, info.strokes);
         return;
       }
 
       if (lassoPts) {
-        const w = canvas._cssW || canvas.clientWidth || 1;
-        const h = canvas._cssH || canvas.clientHeight || 1;
         const prev = lassoPts[lassoPts.length - 1];
         if (!prev || Math.hypot((pt.x - prev.x) * w, (pt.y - prev.y) * h) >= 4) {
           lassoPts.push(pt);
@@ -3236,8 +4310,6 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       if (activeStroke) {
         const res = straightener.move(e.clientX, e.clientY, pt);
         if (res.straightened && res.startPt) {
-          const w = canvas._cssW || canvas.clientWidth || 1;
-          const h = canvas._cssH || canvas.clientHeight || 1;
           const snappedEnd = snapStraightEndpoint(res.startPt, pt, w, h);
           activeStroke.points = [{ ...res.startPt }, snappedEnd];
           activeStroke._straightened = true;
@@ -3259,7 +4331,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       activePointerId = null;
       straightener.end();
 
-      const info = getPageStrokes();
+      const info = getPageInfo();
       if (!info) {
         activeStroke = null;
         lassoPts = null;
@@ -3270,6 +4342,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       if (dragMode) {
         dragMode = null;
         dragLastPt = null;
+        resizeStartBounds = null;
+        resizeSnapshot = null;
         this.scheduleSaveInk(info.pdfFile);
         return;
       }
@@ -3277,12 +4351,42 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       if (lassoPts) {
         const poly = lassoPts;
         lassoPts = null;
-        const indices = new Set();
-        info.strokes.forEach((s, idx) => {
-          if (strokeInPolygon(s.points, poly, 1, 1)) indices.add(idx);
-        });
-        if (indices.size > 0) {
-          showCanvasSelection(info, indices);
+        const w = canvas._cssW || canvas.clientWidth || 1;
+        const h = canvas._cssH || canvas.clientHeight || 1;
+
+        let spanPx = 0;
+        for (let i = 1; i < poly.length; i++) {
+          spanPx += Math.hypot((poly[i].x - poly[i - 1].x) * w, (poly[i].y - poly[i - 1].y) * h);
+        }
+
+        if (spanPx < 14 && poly.length > 0) {
+          const tap = poly[0];
+          for (let i = info.images.length - 1; i >= 0; i--) {
+            const im = info.images[i];
+            if (tap.x >= im.x && tap.x <= im.x + im.w && tap.y >= im.y && tap.y <= im.y + im.h) {
+              showCanvasSelection(new Set(), new Set([i]));
+              return;
+            }
+          }
+          this.renderPageInkCanvas(canvas, info.strokes);
+          return;
+        }
+
+        const strokeIndices = new Set();
+        if (this.lassoIncludeStrokes) {
+          info.strokes.forEach((s, idx) => {
+            if (strokeInPolygon(s.points, poly, 1, 1)) strokeIndices.add(idx);
+          });
+        }
+        const imageIndices = new Set();
+        if (this.lassoIncludeImages) {
+          info.images.forEach((im, idx) => {
+            if (rectIntersectsPolygon(im, poly)) imageIndices.add(idx);
+          });
+        }
+
+        if (strokeIndices.size > 0 || imageIndices.size > 0) {
+          showCanvasSelection(strokeIndices, imageIndices);
         } else {
           this.renderPageInkCanvas(canvas, info.strokes);
         }
@@ -3308,8 +4412,70 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     canvas.addEventListener("pointercancel", finishStroke);
   }
 
+  async pasteClipboardToPdfPage(canvas, offsetX = 0.15, offsetY = 0.15) {
+    const clip = this.lassoClipboard;
+    if (!clip) {
+      new Notice("クリップボードが空です。");
+      return;
+    }
+    const pdfFile = canvas._pdfFile;
+    const pageNumber = canvas._pageNumber;
+    if (!pdfFile || !pageNumber) return;
+
+    if (clip.type === "crop_image" && clip.imagePath) {
+      const f = this.app.vault.getAbstractFileByPath(clip.imagePath);
+      if (f instanceof TFile) {
+        await this.insertImageIntoActivePdfPage(f, canvas.parentElement);
+      }
+      return;
+    }
+
+    if (clip.type !== "selection") return;
+    const data = await this.loadInkData(pdfFile);
+    if (!data.pages[pageNumber]) data.pages[pageNumber] = [];
+    if (!data.pageImages[pageNumber]) data.pageImages[pageNumber] = [];
+
+    this.pushPdfUndo(
+      pdfFile.path,
+      pageNumber,
+      data.pages[pageNumber],
+      data.pageImages[pageNumber]
+    );
+
+    const newStrokes = new Set();
+    const newImages = new Set();
+    for (const s of clip.strokes || []) {
+      const idx = data.pages[pageNumber].length;
+      data.pages[pageNumber].push({
+        ...s,
+        points: s.points.map((p) => ({
+          ...p,
+          x: Math.min(1, Math.max(0, p.x + offsetX)),
+          y: Math.min(1, Math.max(0, (p.y ?? 0.2) + offsetY)),
+        })),
+      });
+      newStrokes.add(idx);
+    }
+    for (const im of clip.images || []) {
+      const idx = data.pageImages[pageNumber].length;
+      data.pageImages[pageNumber].push({
+        ...im,
+        id: `img_${Date.now()}_${idx}`,
+        x: Math.min(0.95 - im.w, Math.max(0, im.x + offsetX)),
+        y: Math.min(0.95 - im.h, Math.max(0, im.y + offsetY)),
+      });
+      newImages.add(idx);
+    }
+
+    await this.renderPdfPageImages(canvas._imgCanvas, data.pageImages[pageNumber]);
+    if (typeof canvas._selectPdfItems === "function") {
+      canvas._selectPdfItems(newStrokes, newImages);
+    }
+    this.scheduleSaveInk(pdfFile);
+  }
+
   // =========================================================================
-  // 通常の Markdown ノート (.md) 直接書き込みレイヤー
+  // 通常の Markdown ノート (.md) 直接書き込み＆自由配置画像レイヤー
   // =========================================================================
   getMdInkFilePath(mdFile) {
     const folder = (this.settings.noteFolder || "PDF Notes").trim();
@@ -3324,7 +4490,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
     const inkPath = this.getMdInkFilePath(mdFile);
     const existing = this.app.vault.getAbstractFileByPath(inkPath);
-    let data = { version: 1, type: "md", strokes: [] };
+    let data = { version: 1, type: "md", strokes: [], images: [] };
     if (existing instanceof TFile) {
       try {
         const raw = await this.app.vault.read(existing);
@@ -3334,6 +4500,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         }
       } catch (_) {}
     }
+    if (!Array.isArray(data.strokes)) data.strokes = [];
+    if (!Array.isArray(data.images)) data.images = [];
     this.mdInkCache.set(mdFile.path, data);
     return data;
   }
@@ -3382,6 +4550,66 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     return candidates[0] || null;
   }
 
+  pushMdUndo(mdPath, strokes, images = []) {
+    this.mdUndoStack.push({
+      mdPath,
+      strokesSnapshot: (strokes || []).map((s) => ({
+        ...s,
+        points: s.points.map((p) => ({ ...p })),
+      })),
+      imagesSnapshot: (images || []).map((im) => ({ ...im })),
+    });
+    this.mdRedoStack = [];
+    if (this.mdUndoStack.length > 35) {
+      this.mdUndoStack.shift();
+    }
+  }
+
+  async insertImageIntoActiveMdHost(imgFile) {
+    const mdFile = this.getActiveMdFile();
+    if (!mdFile) return;
+    await this.syncMdInkOverlay();
+    const host = this.findActiveMdHost();
+    const inkCanvas = host?.querySelector("canvas.md-direct-ink-canvas");
+    const data = await this.loadMdInkData(mdFile);
+
+    const cssW = host ? Math.max(200, host.clientWidth) : 600;
+    const wNorm = 0.44;
+    let hPx = 180;
+    try {
+      const imgEl = await this.getTemplateImage(imgFile);
+      if (imgEl && imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+        hPx = Math.round(wNorm * cssW * (imgEl.naturalHeight / imgEl.naturalWidth));
+      }
+    } catch (_) {}
+
+    const leafEl = document.querySelector(".workspace-leaf.mod-active .view-content");
+    const scrollOffset = leafEl ? leafEl.scrollTop + 40 : 40;
+
+    this.pushMdUndo(mdFile.path, data.strokes, data.images);
+    const imgIdx = data.images.length;
+    data.images.push({
+      id: `img_${Date.now()}`,
+      path: imgFile.path,
+      x: 0.25,
+      yPx: scrollOffset,
+      w: wNorm,
+      hPx,
+    });
+
+    this.directWriteMode = true;
+    this.directPenTool = "lasso";
+    this.closeDockPopover();
+    this.refreshDockUI();
+    await this.syncMdInkOverlay();
+
+    if (inkCanvas && typeof inkCanvas._selectMdItems === "function") {
+      inkCanvas._selectMdItems(new Set(), new Set([imgIdx]));
+    }
+    this.scheduleSaveMdInk(mdFile);
+    new Notice("ノートに画像を追加しました（4隅の○でサイズ変更・移動できます）");
+  }
+
   async syncMdInkOverlay() {
     const mdFile = this.getActiveMdFile();
     if (!mdFile) return;
@@ -3401,6 +4629,13 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
 
     const inkData = await this.loadMdInkData(mdFile);
+    let imgCanvas = host.querySelector("canvas.md-direct-img-canvas");
+    if (!imgCanvas) {
+      imgCanvas = document.createElement("canvas");
+      imgCanvas.className = "md-direct-img-canvas";
+      host.appendChild(imgCanvas);
+    }
+
     let canvas = host.querySelector("canvas.md-direct-ink-canvas");
     if (!canvas) {
       canvas = document.createElement("canvas");
@@ -3410,6 +4645,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
 
     canvas._mdFile = mdFile;
+    canvas._imgCanvas = imgCanvas;
 
     const cssW = Math.max(200, host.clientWidth);
     const cssH = Math.max(host.scrollHeight, host.clientHeight, 480);
@@ -3421,6 +4657,13 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       canvas._cssW = cssW;
       canvas._cssH = cssH;
       canvas._dpr = dpr;
+      imgCanvas._cssW = cssW;
+      imgCanvas._cssH = cssH;
+      imgCanvas._dpr = dpr;
+      imgCanvas.style.width = `${cssW}px`;
+      imgCanvas.style.height = `${cssH}px`;
+      imgCanvas.width = Math.max(1, Math.round(cssW * dpr));
+      imgCanvas.height = Math.max(1, Math.round(cssH * dpr));
       canvas.style.width = `${cssW}px`;
       canvas.style.height = `${cssH}px`;
       canvas.width = Math.max(1, Math.round(cssW * dpr));
@@ -3428,7 +4671,31 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
 
     this.applyCanvasInteractivity(canvas);
+    await this.renderMdImages(imgCanvas, inkData.images || []);
     this.renderMdInkCanvas(canvas, inkData.strokes || []);
+  }
+
+  async renderMdImages(imgCanvas, images) {
+    if (!imgCanvas) return;
+    const ctx = imgCanvas.getContext("2d");
+    if (!ctx) return;
+    const dpr = imgCanvas._dpr || 1;
+    const w = imgCanvas._cssW || imgCanvas.clientWidth || 1;
+    const h = imgCanvas._cssH || imgCanvas.clientHeight || 1;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    for (const imgObj of images || []) {
+      const f = this.app.vault.getAbstractFileByPath(imgObj.path);
+      if (!(f instanceof TFile)) continue;
+      try {
+        const el = await this.getTemplateImage(f);
+        if (el) {
+          ctx.drawImage(el, imgObj.x * w, imgObj.yPx, imgObj.w * w, imgObj.hPx);
+        }
+      } catch (_) {}
+    }
   }
 
   renderMdInkCanvas(canvas, strokes, activeStroke = null, lassoPts = null) {
@@ -3462,7 +4729,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
     if (canvas._mdSelection?.boundsPx) {
       const b = canvas._mdSelection.boundsPx;
-      drawSelectionRectAndHandle(ctx, {
+      drawSelectionRectAndHandles(ctx, {
         x: b.minX,
         y: b.minY,
         w: Math.max(16, b.maxX - b.minX),
@@ -3480,6 +4747,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     let lassoPts = null;
     let dragMode = null;
     let dragLastPt = null;
+    let resizeStartBounds = null;
+    let resizeSnapshot = null;
 
     const getPos = (e) => {
       const r = canvas.getBoundingClientRect();
@@ -3495,39 +4764,20 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       if (!mdFile) return null;
       let data = this.mdInkCache.get(mdFile.path);
       if (!data) {
-        data = { version: 1, type: "md", strokes: [] };
+        data = { version: 1, type: "md", strokes: [], images: [] };
         this.mdInkCache.set(mdFile.path, data);
       }
-      return { mdFile, data, strokes: data.strokes };
+      if (!Array.isArray(data.images)) data.images = [];
+      return { mdFile, data, strokes: data.strokes, images: data.images };
     };
 
-    const pushUndo = (mdPath, strokes) => {
-      this.mdUndoStack.push({
-        mdPath,
-        snapshot: strokes.map((s) => ({ ...s, points: s.points.map((p) => ({ ...p })) })),
-      });
-      this.mdRedoStack = [];
-      if (this.mdUndoStack.length > 35) {
-        this.mdUndoStack.shift();
-      }
-    };
-
-    const clearMdSelection = () => {
-      canvas._mdSelection = null;
-      if (canvas._selBarEl) {
-        canvas._selBarEl.remove();
-        canvas._selBarEl = null;
-      }
-    };
-
-    const showMdSelection = (info, indices) => {
-      clearMdSelection();
+    const computeBoundsPx = (info, strokeIndices, imageIndices) => {
       const w = canvas._cssW || canvas.clientWidth || 1;
       let minX = Infinity,
         minY = Infinity,
         maxX = -Infinity,
         maxY = -Infinity;
-      indices.forEach((idx) => {
+      strokeIndices.forEach((idx) => {
         const s = info.strokes[idx];
         if (!s) return;
         for (const p of s.points) {
@@ -3539,45 +4789,196 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           if (py > maxY) maxY = py;
         }
       });
-      if (!isFinite(minX)) return;
-      const boundsPx = {
+      imageIndices.forEach((idx) => {
+        const im = info.images[idx];
+        if (!im) return;
+        const px = im.x * w;
+        const pw = im.w * w;
+        if (px < minX) minX = px;
+        if (im.yPx < minY) minY = im.yPx;
+        if (px + pw > maxX) maxX = px + pw;
+        if (im.yPx + im.hPx > maxY) maxY = im.yPx + im.hPx;
+      });
+      if (!isFinite(minX)) return null;
+      return {
         minX: Math.max(0, minX - 10),
         minY: Math.max(0, minY - 10),
         maxX: Math.min(w, maxX + 10),
         maxY: maxY + 10,
       };
-      canvas._mdSelection = { indices, boundsPx };
+    };
+
+    const clearMdSelection = () => {
+      canvas._mdSelection = null;
+      if (canvas._selBarEl) {
+        canvas._selBarEl.remove();
+        canvas._selBarEl = null;
+      }
+    };
+
+    const positionMdBar = () => {
+      if (!canvas._mdSelection || !canvas._selBarEl) return;
+      const w = canvas._cssW || canvas.clientWidth || 400;
+      const h = canvas._cssH || canvas.clientHeight || 500;
+      const b = canvas._mdSelection.boundsPx;
+      positionBarNearBox(
+        canvas._selBarEl,
+        { x: b.minX, y: b.minY, w: b.maxX - b.minX, h: b.maxY - b.minY },
+        w,
+        h
+      );
+    };
+
+    const showMdSelection = (strokeIndices, imageIndices) => {
+      const info = getMdInfo();
+      if (!info) return;
+      clearMdSelection();
+      const boundsPx = computeBoundsPx(info, strokeIndices, imageIndices);
+      if (!boundsPx) return;
+      canvas._mdSelection = { strokeIndices, imageIndices, boundsPx };
 
       const hostEl = canvas.parentElement;
       if (hostEl) {
-        const bar = hostEl.createDiv({ cls: "gnote-selection-bar" });
-        canvas._selBarEl = bar;
-        bar.addEventListener("pointerdown", (ev) => ev.stopPropagation());
-        bar.style.left = `${Math.round(Math.max(6, boundsPx.minX))}px`;
-        bar.style.top = `${Math.round(Math.max(6, boundsPx.minY - 38))}px`;
-
-        bar.createEl("button", { text: "色変更" }).onclick = () => {
-          pushUndo(info.mdFile.path, info.strokes);
-          indices.forEach((idx) => {
-            if (info.strokes[idx]) info.strokes[idx].color = this.directBaseColor;
+        const copySel = () => {
+          const cur = getMdInfo();
+          if (!cur || !canvas._mdSelection) return;
+          const w = canvas._cssW || canvas.clientWidth || 1;
+          const b = canvas._mdSelection.boundsPx;
+          const minXNorm = b.minX / w;
+          const strokes = [];
+          canvas._mdSelection.strokeIndices.forEach((idx) => {
+            const s = cur.strokes[idx];
+            if (s) {
+              strokes.push({
+                ...s,
+                points: s.points.map((p) => ({
+                  ...p,
+                  x: p.x - minXNorm,
+                  y: (p.yPx - b.minY) / 800,
+                  yPxOffset: p.yPx - b.minY,
+                })),
+              });
+            }
           });
-          this.renderMdInkCanvas(canvas, info.strokes);
-          this.scheduleSaveMdInk(info.mdFile);
+          const images = [];
+          canvas._mdSelection.imageIndices.forEach((idx) => {
+            const im = cur.images[idx];
+            if (im) {
+              images.push({
+                ...im,
+                x: im.x - minXNorm,
+                y: 0,
+                h: im.hPx / 800,
+                yPxOffset: im.yPx - b.minY,
+              });
+            }
+          });
+          this.lassoClipboard = { type: "selection", strokes, images };
         };
-        bar.createEl("button", { text: "削除" }).onclick = () => {
-          pushUndo(info.mdFile.path, info.strokes);
-          info.data.strokes = info.strokes.filter((_, idx) => !indices.has(idx));
+
+        const deleteSel = () => {
+          const cur = getMdInfo();
+          if (!cur || !canvas._mdSelection) return;
+          this.pushMdUndo(cur.mdFile.path, cur.strokes, cur.images);
+          cur.data.strokes = cur.strokes.filter(
+            (_, idx) => !canvas._mdSelection.strokeIndices.has(idx)
+          );
+          cur.data.images = cur.images.filter(
+            (_, idx) => !canvas._mdSelection.imageIndices.has(idx)
+          );
           clearMdSelection();
-          this.renderMdInkCanvas(canvas, info.data.strokes);
-          this.scheduleSaveMdInk(info.mdFile);
+          this.renderMdImages(canvas._imgCanvas, cur.data.images);
+          this.renderMdInkCanvas(canvas, cur.data.strokes);
+          this.scheduleSaveMdInk(cur.mdFile);
         };
-        bar.createEl("button", { text: "✕" }).onclick = () => {
-          clearMdSelection();
-          this.renderMdInkCanvas(canvas, info.strokes);
-        };
+
+        canvas._selBarEl = createGoodNotesSelectionBar(hostEl, {
+          plugin: this,
+          hasStrokes: strokeIndices.size > 0,
+          hasImages: imageIndices.size > 0,
+          onScaleFactor: (factor) => {
+            const cur = getMdInfo();
+            if (!cur || !canvas._mdSelection) return;
+            const w = canvas._cssW || canvas.clientWidth || 1;
+            const b = canvas._mdSelection.boundsPx;
+            const cx = (b.minX + b.maxX) / 2;
+            const cy = (b.minY + b.maxY) / 2;
+            this.pushMdUndo(cur.mdFile.path, cur.strokes, cur.images);
+            canvas._mdSelection.strokeIndices.forEach((idx) => {
+              const s = cur.strokes[idx];
+              if (!s) return;
+              s.points.forEach((p) => {
+                p.x = (cx + (p.x * w - cx) * factor) / w;
+                p.yPx = cy + (p.yPx - cy) * factor;
+              });
+              s.widthNorm = Math.min(0.08, Math.max(0.001, (s.widthNorm || 0.0032) * factor));
+            });
+            canvas._mdSelection.imageIndices.forEach((idx) => {
+              const im = cur.images[idx];
+              if (!im) return;
+              im.x = (cx + (im.x * w - cx) * factor) / w;
+              im.yPx = cy + (im.yPx - cy) * factor;
+              im.w = Math.max(0.04, im.w * factor);
+              im.hPx = Math.max(20, im.hPx * factor);
+            });
+            const nextB = computeBoundsPx(
+              cur,
+              canvas._mdSelection.strokeIndices,
+              canvas._mdSelection.imageIndices
+            );
+            if (nextB) canvas._mdSelection.boundsPx = nextB;
+            this.renderMdImages(canvas._imgCanvas, cur.images);
+            this.renderMdInkCanvas(canvas, cur.strokes);
+            positionMdBar();
+            this.scheduleSaveMdInk(cur.mdFile);
+          },
+          onStrokeWidthFactor: (factor) => {
+            const cur = getMdInfo();
+            if (!cur || !canvas._mdSelection) return;
+            this.pushMdUndo(cur.mdFile.path, cur.strokes, cur.images);
+            canvas._mdSelection.strokeIndices.forEach((idx) => {
+              const s = cur.strokes[idx];
+              if (s) s.widthNorm = Math.min(0.08, Math.max(0.001, (s.widthNorm || 0.0032) * factor));
+            });
+            this.renderMdInkCanvas(canvas, cur.strokes);
+            this.scheduleSaveMdInk(cur.mdFile);
+          },
+          onRecolor: (color) => {
+            const cur = getMdInfo();
+            if (!cur || !canvas._mdSelection) return;
+            this.pushMdUndo(cur.mdFile.path, cur.strokes, cur.images);
+            canvas._mdSelection.strokeIndices.forEach((idx) => {
+              if (cur.strokes[idx]) cur.strokes[idx].color = color;
+            });
+            this.renderMdInkCanvas(canvas, cur.strokes);
+            this.scheduleSaveMdInk(cur.mdFile);
+          },
+          onCopy: () => {
+            copySel();
+            new Notice("コピーしました（「投げ縄」メニューから貼り付けできます）");
+          },
+          onCut: () => {
+            copySel();
+            deleteSel();
+            new Notice("切り取りました");
+          },
+          onDuplicate: () => {
+            copySel();
+            this.pasteClipboardToMd(canvas, 0.03, 24);
+          },
+          onDelete: deleteSel,
+          onClose: () => {
+            const cur = getMdInfo();
+            clearMdSelection();
+            if (cur) this.renderMdInkCanvas(canvas, cur.strokes);
+          },
+        });
+        positionMdBar();
       }
       this.renderMdInkCanvas(canvas, info.strokes);
     };
+
+    canvas._selectMdItems = showMdSelection;
 
     const straightener = createHoldStraightener({
       onStraighten: (startPt, currentPt) => {
@@ -3594,14 +4995,15 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     const eraseNear = (info, pt) => {
       const w = canvas._cssW || canvas.clientWidth || 1;
-      const radius = 14 * (this.directThicknessScale || 1);
-      const before = info.strokes.length;
-      info.data.strokes = info.strokes.filter(
-        (s) => !hitTestStrokeSegments(s.points, pt.x, pt.yPx, radius, w, 1)
-      );
-      if (info.data.strokes.length !== before) {
+      const radius = 14 * (this.eraserSizeScale || 1);
+      const res = applyEraserToStrokes(info.strokes, pt.x, pt.yPx, radius, w, 1, {
+        mode: this.eraserMode,
+        highlighterOnly: this.eraserHighlighterOnly,
+      });
+      if (res.changed) {
+        info.data.strokes = res.strokes;
         erasedSomething = true;
-        this.renderMdInkCanvas(canvas, info.data.strokes);
+        this.renderMdInkCanvas(canvas, res.strokes);
       }
     };
 
@@ -3609,6 +5011,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       if (!this.directWriteMode) return;
       if (this.directPencilOnly && e.pointerType !== "pen") return;
 
+      this.closeDockPopover();
       e.preventDefault();
       e.stopPropagation();
       try {
@@ -3624,11 +5027,35 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
       if (canvas._mdSelection?.boundsPx) {
         const b = canvas._mdSelection.boundsPx;
-        const px = pt.x * w;
-        if (px >= b.minX && px <= b.maxX && pt.yPx >= b.minY && pt.yPx <= b.maxY) {
+        const hit = hitTestSelectionBox(
+          { x: b.minX, y: b.minY, w: b.maxX - b.minX, h: b.maxY - b.minY },
+          pt.x * w,
+          pt.yPx
+        );
+        if (hit === "move") {
           dragMode = "move";
           dragLastPt = pt;
-          pushUndo(info.mdFile.path, info.strokes);
+          this.pushMdUndo(info.mdFile.path, info.strokes, info.images);
+          return;
+        }
+        if (hit) {
+          dragMode = hit;
+          resizeStartBounds = { ...b };
+          this.pushMdUndo(info.mdFile.path, info.strokes, info.images);
+          resizeSnapshot = { strokes: new Map(), images: new Map() };
+          canvas._mdSelection.strokeIndices.forEach((idx) => {
+            const s = info.strokes[idx];
+            if (s) {
+              resizeSnapshot.strokes.set(idx, {
+                widthNorm: s.widthNorm || 0.0032,
+                points: s.points.map((p) => ({ ...p })),
+              });
+            }
+          });
+          canvas._mdSelection.imageIndices.forEach((idx) => {
+            const im = info.images[idx];
+            if (im) resizeSnapshot.images.set(idx, { ...im });
+          });
           return;
         }
       }
@@ -3642,14 +5069,14 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
 
       if (this.directPenTool === "eraser") {
-        pushUndo(info.mdFile.path, info.strokes);
+        this.pushMdUndo(info.mdFile.path, info.strokes, info.images);
         erasedSomething = false;
         eraseNear(info, pt);
         return;
       }
 
       const cfg = this.getActivePenConfig();
-      pushUndo(info.mdFile.path, info.strokes);
+      this.pushMdUndo(info.mdFile.path, info.strokes, info.images);
       activeStroke = {
         tool: cfg.tool,
         penStyle: cfg.penStyle,
@@ -3676,26 +5103,72 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         const dxNorm = pt.x - dragLastPt.x;
         const dyPx = pt.yPx - dragLastPt.yPx;
         dragLastPt = pt;
-        canvas._mdSelection.indices.forEach((idx) => {
+        canvas._mdSelection.strokeIndices.forEach((idx) => {
           const s = info.strokes[idx];
-          if (!s) return;
-          for (const p of s.points) {
-            p.x += dxNorm;
-            p.yPx += dyPx;
-          }
+          if (s) s.points.forEach((p) => { p.x += dxNorm; p.yPx += dyPx; });
+        });
+        canvas._mdSelection.imageIndices.forEach((idx) => {
+          const im = info.images[idx];
+          if (im) { im.x += dxNorm; im.yPx += dyPx; }
         });
         canvas._mdSelection.boundsPx.minX += dxNorm * w;
         canvas._mdSelection.boundsPx.maxX += dxNorm * w;
         canvas._mdSelection.boundsPx.minY += dyPx;
         canvas._mdSelection.boundsPx.maxY += dyPx;
-        if (canvas._selBarEl) {
-          canvas._selBarEl.style.left = `${Math.round(
-            Math.max(6, canvas._mdSelection.boundsPx.minX)
-          )}px`;
-          canvas._selBarEl.style.top = `${Math.round(
-            Math.max(6, canvas._mdSelection.boundsPx.minY - 38)
-          )}px`;
+        if (canvas._mdSelection.imageIndices.size > 0) {
+          this.renderMdImages(canvas._imgCanvas, info.images);
         }
+        positionMdBar();
+        this.renderMdInkCanvas(canvas, info.strokes);
+        return;
+      }
+
+      if (dragMode && canvas._mdSelection && resizeSnapshot && resizeStartBounds) {
+        const scaled = scaleBoundsWithHandle(
+          resizeStartBounds,
+          dragMode,
+          pt.x * w,
+          pt.yPx,
+          24,
+          24
+        );
+        const lockAspect =
+          canvas._mdSelection.imageIndices.size > 0 &&
+          canvas._mdSelection.strokeIndices.size === 0;
+        const uniform = Math.max(scaled.fx, scaled.fy);
+        const fx = lockAspect ? uniform : scaled.fx;
+        const fy = lockAspect ? uniform : scaled.fy;
+        const widthFactor = (fx + fy) / 2;
+
+        resizeSnapshot.strokes.forEach((orig, idx) => {
+          const s = info.strokes[idx];
+          if (!s) return;
+          s.points = orig.points.map((p) => ({
+            ...p,
+            x: (scaled.anchorX + (p.x * w - scaled.anchorX) * fx) / w,
+            yPx: scaled.anchorY + (p.yPx - scaled.anchorY) * fy,
+          }));
+          s.widthNorm = Math.min(0.08, Math.max(0.001, orig.widthNorm * widthFactor));
+        });
+        resizeSnapshot.images.forEach((origIm, idx) => {
+          const im = info.images[idx];
+          if (!im) return;
+          im.x = (scaled.anchorX + (origIm.x * w - scaled.anchorX) * fx) / w;
+          im.yPx = scaled.anchorY + (origIm.yPx - scaled.anchorY) * fy;
+          im.w = origIm.w * fx;
+          im.hPx = origIm.hPx * fy;
+        });
+
+        const nextB = computeBoundsPx(
+          info,
+          canvas._mdSelection.strokeIndices,
+          canvas._mdSelection.imageIndices
+        );
+        if (nextB) canvas._mdSelection.boundsPx = nextB;
+        if (canvas._mdSelection.imageIndices.size > 0) {
+          this.renderMdImages(canvas._imgCanvas, info.images);
+        }
+        positionMdBar();
         this.renderMdInkCanvas(canvas, info.strokes);
         return;
       }
@@ -3749,6 +5222,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       if (dragMode) {
         dragMode = null;
         dragLastPt = null;
+        resizeStartBounds = null;
+        resizeSnapshot = null;
         this.scheduleSaveMdInk(info.mdFile);
         return;
       }
@@ -3756,13 +5231,52 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       if (lassoPts) {
         const w = canvas._cssW || canvas.clientWidth || 1;
         const polyPx = lassoPts.map((p) => ({ x: p.x * w, y: p.yPx }));
+        let spanPx = 0;
+        for (let i = 1; i < polyPx.length; i++) {
+          spanPx += Math.hypot(polyPx[i].x - polyPx[i - 1].x, polyPx[i].y - polyPx[i - 1].y);
+        }
         lassoPts = null;
-        const indices = new Set();
-        info.strokes.forEach((s, idx) => {
-          if (strokeInPolygon(s.points, polyPx, w, 1)) indices.add(idx);
-        });
-        if (indices.size > 0) {
-          showMdSelection(info, indices);
+
+        if (spanPx < 14 && polyPx.length > 0) {
+          const tap = polyPx[0];
+          for (let i = info.images.length - 1; i >= 0; i--) {
+            const im = info.images[i];
+            if (
+              tap.x >= im.x * w &&
+              tap.x <= (im.x + im.w) * w &&
+              tap.y >= im.yPx &&
+              tap.y <= im.yPx + im.hPx
+            ) {
+              showMdSelection(new Set(), new Set([i]));
+              return;
+            }
+          }
+          this.renderMdInkCanvas(canvas, info.strokes);
+          return;
+        }
+
+        const strokeIndices = new Set();
+        if (this.lassoIncludeStrokes) {
+          info.strokes.forEach((s, idx) => {
+            if (strokeInPolygon(s.points, polyPx, w, 1)) strokeIndices.add(idx);
+          });
+        }
+        const imageIndices = new Set();
+        if (this.lassoIncludeImages) {
+          info.images.forEach((im, idx) => {
+            if (
+              rectIntersectsPolygon(
+                { x: im.x * w, y: im.yPx, w: im.w * w, h: im.hPx },
+                polyPx
+              )
+            ) {
+              imageIndices.add(idx);
+            }
+          });
+        }
+
+        if (strokeIndices.size > 0 || imageIndices.size > 0) {
+          showMdSelection(strokeIndices, imageIndices);
         } else {
           this.renderMdInkCanvas(canvas, info.strokes);
         }
@@ -3788,6 +5302,90 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     canvas.addEventListener("pointercancel", finishStroke);
   }
 
+  async pasteClipboardToMd(canvas, offsetX = 0.08, offsetYPx = 40) {
+    const clip = this.lassoClipboard;
+    if (!clip) {
+      new Notice("クリップボードが空です。");
+      return;
+    }
+    const mdFile = canvas._mdFile;
+    if (!mdFile) return;
+
+    if (clip.type === "crop_image" && clip.imagePath) {
+      const f = this.app.vault.getAbstractFileByPath(clip.imagePath);
+      if (f instanceof TFile) {
+        await this.insertImageIntoActiveMdHost(f);
+      }
+      return;
+    }
+
+    if (clip.type !== "selection") return;
+    const data = await this.loadMdInkData(mdFile);
+    this.pushMdUndo(mdFile.path, data.strokes, data.images);
+
+    const newStrokes = new Set();
+    const newImages = new Set();
+    for (const s of clip.strokes || []) {
+      const idx = data.strokes.length;
+      data.strokes.push({
+        ...s,
+        points: s.points.map((p) => ({
+          ...p,
+          x: Math.min(1, Math.max(0, p.x + offsetX)),
+          yPx:
+            typeof p.yPxOffset === "number"
+              ? Math.max(10, p.yPxOffset + offsetYPx)
+              : Math.max(10, (p.y ?? 0.1) * 700 + offsetYPx),
+        })),
+      });
+      newStrokes.add(idx);
+    }
+    for (const im of clip.images || []) {
+      const idx = data.images.length;
+      data.images.push({
+        id: `img_${Date.now()}_${idx}`,
+        path: im.path,
+        x: Math.min(0.95 - im.w, Math.max(0, im.x + offsetX)),
+        yPx:
+          typeof im.yPxOffset === "number"
+            ? Math.max(10, im.yPxOffset + offsetYPx)
+            : Math.max(10, offsetYPx),
+        w: im.w,
+        hPx: im.hPx || 180,
+      });
+      newImages.add(idx);
+    }
+
+    await this.renderMdImages(canvas._imgCanvas, data.images);
+    if (typeof canvas._selectMdItems === "function") {
+      canvas._selectMdItems(newStrokes, newImages);
+    }
+    this.scheduleSaveMdInk(mdFile);
+  }
+
+  async pasteLassoClipboardToActiveTarget() {
+    if (!this.lassoClipboard) {
+      new Notice("クリップボードが空です（投げ縄または切抜AIでコピーしてください）");
+      return;
+    }
+    const kind = this.getActiveTargetKind();
+    if (kind === "goodnotes") {
+      await this.getActiveGoodNotesView()?.pasteClipboardToVisiblePage();
+      return;
+    }
+    if (kind === "pdf") {
+      const pageEl = this.getVisiblePdfPageEl();
+      const canvas = pageEl?.querySelector("canvas.pdf-direct-ink-canvas");
+      if (canvas) await this.pasteClipboardToPdfPage(canvas, 0.12, 0.12);
+      return;
+    }
+    if (kind === "md") {
+      const host = this.findActiveMdHost();
+      const canvas = host?.querySelector("canvas.md-direct-ink-canvas");
+      if (canvas) await this.pasteClipboardToMd(canvas, 0.1, 80);
+    }
+  }
+
   undoMdInk() {
     const mdFile = this.getActiveMdFile();
     if (!mdFile) return;
@@ -3799,19 +5397,21 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         if (data) {
           this.mdRedoStack.push({
             mdPath: mdFile.path,
-            snapshot: data.strokes.map((s) => ({
+            strokesSnapshot: (data.strokes || []).map((s) => ({
               ...s,
               points: s.points.map((p) => ({ ...p })),
             })),
+            imagesSnapshot: (data.images || []).map((im) => ({ ...im })),
           });
-          data.strokes = entry.snapshot;
+          data.strokes = entry.strokesSnapshot;
+          data.images = entry.imagesSnapshot || [];
           this.scheduleSaveMdInk(mdFile);
           this.scheduleInkSync();
         }
         return;
       }
     }
-    new Notice("元に戻せる書き込みがありません。");
+    new Notice("元に戻せる操作がありません。");
   }
 
   redoMdInk() {
@@ -3824,12 +5424,14 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         if (data) {
           this.mdUndoStack.push({
             mdPath: mdFile.path,
-            snapshot: data.strokes.map((s) => ({
+            strokesSnapshot: (data.strokes || []).map((s) => ({
               ...s,
               points: s.points.map((p) => ({ ...p })),
             })),
+            imagesSnapshot: (data.images || []).map((im) => ({ ...im })),
           });
-          data.strokes = entry.snapshot;
+          data.strokes = entry.strokesSnapshot;
+          data.images = entry.imagesSnapshot || [];
           this.scheduleSaveMdInk(mdFile);
           this.scheduleInkSync();
         }
@@ -3843,17 +5445,18 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     const mdFile = this.getActiveMdFile();
     if (!mdFile) return;
     const data = this.mdInkCache.get(mdFile.path);
-    if (!data || !data.strokes.length) {
+    if (!data || (!data.strokes.length && !(data.images || []).length)) {
       new Notice("消去する書き込みがありません。");
       return;
     }
-    if (!window.confirm(`「${mdFile.basename}」のノート手書きをすべて消去しますか？`)) {
+    if (!window.confirm(`「${mdFile.basename}」のノート手書き・画像をすべて消去しますか？`)) {
       return;
     }
     data.strokes = [];
+    data.images = [];
     this.scheduleSaveMdInk(mdFile);
     this.scheduleInkSync();
-    new Notice("ノートの手書きを全消去しました。");
+    new Notice("ノートの手書きと画像を全消去しました。");
   }
 
   undoDirectInk() {
@@ -3878,19 +5481,24 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           this.directRedoStack.push({
             pdfPath: pdfFile.path,
             pageNumber: entry.pageNumber,
-            snapshot: (data.pages[entry.pageNumber] || []).map((s) => ({
+            strokesSnapshot: (data.pages[entry.pageNumber] || []).map((s) => ({
               ...s,
               points: s.points.map((p) => ({ ...p })),
             })),
+            imagesSnapshot: (data.pageImages?.[entry.pageNumber] || []).map((im) => ({
+              ...im,
+            })),
           });
-          data.pages[entry.pageNumber] = entry.snapshot;
+          data.pages[entry.pageNumber] = entry.strokesSnapshot;
+          if (!data.pageImages) data.pageImages = {};
+          data.pageImages[entry.pageNumber] = entry.imagesSnapshot || [];
           this.scheduleSaveInk(pdfFile);
           this.scheduleInkSync();
         }
         return;
       }
     }
-    new Notice("元に戻せる書き込みがありません。");
+    new Notice("元に戻せる操作がありません。");
   }
 
   redoDirectInk() {
@@ -3915,12 +5523,17 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           this.directUndoStack.push({
             pdfPath: pdfFile.path,
             pageNumber: entry.pageNumber,
-            snapshot: (data.pages[entry.pageNumber] || []).map((s) => ({
+            strokesSnapshot: (data.pages[entry.pageNumber] || []).map((s) => ({
               ...s,
               points: s.points.map((p) => ({ ...p })),
             })),
+            imagesSnapshot: (data.pageImages?.[entry.pageNumber] || []).map((im) => ({
+              ...im,
+            })),
           });
-          data.pages[entry.pageNumber] = entry.snapshot;
+          data.pages[entry.pageNumber] = entry.strokesSnapshot;
+          if (!data.pageImages) data.pageImages = {};
+          data.pageImages[entry.pageNumber] = entry.imagesSnapshot || [];
           this.scheduleSaveInk(pdfFile);
           this.scheduleInkSync();
         }
@@ -3946,19 +5559,22 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     const data = this.inkCache.get(pdfFile.path);
     if (!data) return;
 
-    const total = Object.values(data.pages).reduce((sum, arr) => sum + arr.length, 0);
+    const total =
+      Object.values(data.pages || {}).reduce((sum, arr) => sum + arr.length, 0) +
+      Object.values(data.pageImages || {}).reduce((sum, arr) => sum + arr.length, 0);
     if (total === 0) {
       new Notice("消去する書き込みがありません。");
       return;
     }
 
-    if (!window.confirm(`「${pdfFile.basename}」の直接書き込みをすべて消去しますか？`)) {
+    if (!window.confirm(`「${pdfFile.basename}」の直接書き込み・画像をすべて消去しますか？`)) {
       return;
     }
     data.pages = {};
+    data.pageImages = {};
     this.scheduleSaveInk(pdfFile);
     this.scheduleInkSync();
-    new Notice("直接書き込みを全消去しました。");
+    new Notice("直接書き込みと画像を全消去しました。");
   }
 
   // =========================================================================
@@ -4094,9 +5710,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     landscape,
   }) {
     const cleanFolder = sanitizeFolderPath(folder);
-    if (cleanFolder) {
-      await this.ensureFolder(cleanFolder);
-    }
+    if (cleanFolder) await this.ensureFolder(cleanFolder);
 
     let safeName = (fileName || "Note").trim().replace(/[\\/:*?"<>|]/g, "_");
     if (!safeName.toLowerCase().endsWith(`.${HANDNOTE_EXT}`)) {
@@ -4154,9 +5768,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     landscape,
   }) {
     const cleanFolder = sanitizeFolderPath(folder);
-    if (cleanFolder) {
-      await this.ensureFolder(cleanFolder);
-    }
+    if (cleanFolder) await this.ensureFolder(cleanFolder);
 
     let safeName = (fileName || "A4_Note").trim().replace(/[\\/:*?"<>|]/g, "_");
     if (!safeName.toLowerCase().endsWith(".pdf")) {
@@ -4218,7 +5830,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     modeBar.addEventListener("pointerdown", (e) => e.stopPropagation());
     modeBar.addEventListener("pointerup", (e) => e.stopPropagation());
 
-    let cropMode = "rect"; // "rect" | "lasso"
+    let cropMode = "rect";
     const rectBtn = modeBar.createEl("button", {
       text: "▭ 四角で切り取り",
       cls: "is-active",
@@ -4464,14 +6076,16 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
 
     if (kind === "md") {
+      const mdImgCanvas = document.querySelector(
+        ".workspace-leaf.mod-active canvas.md-direct-img-canvas"
+      );
       const mdCanvas = document.querySelector(
         ".workspace-leaf.mod-active canvas.md-direct-ink-canvas"
       );
-      if (mdCanvas) {
-        const dataUrl = this.cropCanvasLayers([mdCanvas], selRect, true, lassoPolygon);
-        if (dataUrl) {
-          return { dataUrl, pageNumber: "1", rect: selRect };
-        }
+      const layers = [mdImgCanvas, mdCanvas].filter(Boolean);
+      if (layers.length) {
+        const dataUrl = this.cropCanvasLayers(layers, selRect, true, lassoPolygon);
+        if (dataUrl) return { dataUrl, pageNumber: "1", rect: selRect };
       }
       return null;
     }
@@ -4484,7 +6098,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       (c) =>
         !c.classList.contains("pdf-sketch-canvas") &&
         !c.classList.contains("pdf-direct-ink-canvas") &&
+        !c.classList.contains("pdf-direct-img-canvas") &&
         !c.classList.contains("md-direct-ink-canvas") &&
+        !c.classList.contains("md-direct-img-canvas") &&
         !c.classList.contains("gnote-bg-canvas") &&
         !c.classList.contains("gnote-img-canvas") &&
         !c.classList.contains("gnote-ink-canvas")
@@ -4492,9 +6108,10 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     for (const canvas of canvases) {
       const pageEl = canvas.closest(".page");
+      const imgCanvas = pageEl?.querySelector("canvas.pdf-direct-img-canvas") || null;
       const inkCanvas = pageEl?.querySelector("canvas.pdf-direct-ink-canvas") || null;
       const dataUrl = this.cropCanvasLayers(
-        [canvas, inkCanvas],
+        [canvas, imgCanvas, inkCanvas],
         selRect,
         false,
         lassoPolygon
@@ -4750,11 +6367,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
 
       pushHistory();
-      currentStroke = {
-        color: currentColor,
-        width: currentWidth,
-        points: [world],
-      };
+      currentStroke = { color: currentColor, width: currentWidth, points: [world] };
       straightener.start(e.clientX, e.clientY, world);
       renderBoard();
     });
@@ -4821,9 +6434,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     const endPointer = (e) => {
       activePointers.delete(e.pointerId);
-      if (activePointers.size < 2) {
-        pinchStart = null;
-      }
+      if (activePointers.size < 2) pinchStart = null;
       if (panPointerId === e.pointerId) {
         panPointerId = null;
         lastPanScreen = null;
@@ -4990,7 +6601,6 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       attr: { placeholder: "補足質問・メモ（空欄のまま手書きだけでもOK）" },
     });
 
-    // 保存先フォルダ（既存フォルダプルダウン ＋ 新規作成）
     let targetSaveFolder = this.settings.noteFolder || "PDF Notes";
     createCompactFolderBar(this.app, this, popup, {
       initialValue: targetSaveFolder,
@@ -5032,7 +6642,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         const path = `${assetsFolder}/crop_${Date.now()}.png`;
         await this.app.vault.createBinary(path, this.dataUrlToArrayBuffer(crop.dataUrl));
         this.lassoClipboard = { type: "crop_image", imagePath: path };
-        setStatus("切り抜き画像をコピーしました。手書きノートの「📋 貼付」で配置できます。");
+        setStatus("切り抜き画像をコピーしました。「投げ縄」→「貼り付け」で配置できます。");
         new Notice("切り抜き画像をコピーしました！");
       } catch (err) {
         setStatus(`コピーエラー: ${err?.message || err}`, true);
@@ -5256,9 +6866,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         changed = true;
       }
     }
-    if (changed) {
-      await this.saveSettings();
-    }
+    if (changed) await this.saveSettings();
   }
 
   async ensurePdfAttachment(pdfFile, onStatus = () => {}, forceReupload = false) {
@@ -5289,9 +6897,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           "X-Goog-Upload-Header-Content-Type": "application/pdf",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          file: { display_name: pdfFile.name },
-        }),
+        body: JSON.stringify({ file: { display_name: pdfFile.name } }),
       });
 
       if (startRes.status >= 400) {
@@ -5434,17 +7040,11 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     if (pdfAttachment) {
       if (pdfAttachment.type === "file_data") {
         parts.push({
-          file_data: {
-            mime_type: "application/pdf",
-            file_uri: pdfAttachment.uri,
-          },
+          file_data: { mime_type: "application/pdf", file_uri: pdfAttachment.uri },
         });
       } else if (pdfAttachment.type === "inline_data") {
         parts.push({
-          inline_data: {
-            mime_type: "application/pdf",
-            data: pdfAttachment.base64,
-          },
+          inline_data: { mime_type: "application/pdf", data: pdfAttachment.base64 },
         });
       }
     }
@@ -5465,18 +7065,14 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         "Content-Type": "application/json",
         "x-goog-api-key": apiKey,
       },
-      body: JSON.stringify({
-        contents: [{ parts }],
-      }),
+      body: JSON.stringify({ contents: [{ parts }] }),
     });
 
     if (res.status >= 400) {
       let detail = res.text || "";
       try {
         const errObj = JSON.parse(detail);
-        if (errObj?.error?.message) {
-          detail = errObj.error.message;
-        }
+        if (errObj?.error?.message) detail = errObj.error.message;
       } catch (_) {}
       throw new Error(`HTTP ${res.status}: ${detail}`);
     }
@@ -5497,11 +7093,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     if (visibleText) return visibleText;
 
-    const fallbackText = rawParts
-      .map((p) => p.text || "")
-      .join("")
-      .trim();
-
+    const fallbackText = rawParts.map((p) => p.text || "").join("").trim();
     return fallbackText || "応答が空でした。";
   }
 
@@ -5608,6 +7200,12 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     if (!Array.isArray(this.settings.customTemplatePaths)) {
       this.settings.customTemplatePaths = [];
     }
+    if (!Array.isArray(this.settings.penColorSets) || this.settings.penColorSets.length === 0) {
+      this.settings.penColorSets = JSON.parse(JSON.stringify(DEFAULT_COLOR_SETS));
+    }
+    if (!Array.isArray(this.settings.highlightColors) || this.settings.highlightColors.length === 0) {
+      this.settings.highlightColors = [...DEFAULT_HIGHLIGHT_COLORS];
+    }
   }
 
   async saveSettings() {
@@ -5650,7 +7248,7 @@ class VaultTemplateSuggestModal extends FuzzySuggestModal {
 }
 
 // ===========================================================================
-// Vault 内画像選択モーダル＆画像追加モーダル
+// Vault 内画像選択モーダル＆画像追加モーダル（全PDF・手書きノート・Markdown対応）
 // ===========================================================================
 class VaultImageSuggestModal extends FuzzySuggestModal {
   constructor(app, onChooseCallback) {
@@ -5678,15 +7276,28 @@ class VaultImageSuggestModal extends FuzzySuggestModal {
 }
 
 class InsertImageModal extends Modal {
-  constructor(app, plugin) {
+  constructor(app, plugin, targetKind) {
     super(app);
     this.plugin = plugin;
+    this.targetKind = targetKind;
   }
 
   onOpen() {
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.createEl("h3", { text: "ノートに画像を追加" });
+    contentEl.createEl("h3", { text: "画像を追加（自由移動・サイズ変更可）" });
+
+    let mdAsLink = false;
+    if (this.targetKind === "md") {
+      new Setting(contentEl)
+        .setName("配置方法（Markdownノート）")
+        .setDesc("自由配置にするとドラッグ移動やサイズ変更ができ、OFFでMarkdownリンクとして追記します")
+        .addToggle((toggle) =>
+          toggle.setValue(true).onChange((v) => {
+            mdAsLink = !v;
+          })
+        );
+    }
 
     new Setting(contentEl)
       .setName("端末の写真・ファイルから追加")
@@ -5697,7 +7308,7 @@ class InsertImageModal extends Modal {
           .setCta()
           .onClick(() => {
             this.plugin.importImageAssetFromDevice(async (file) => {
-              await this.plugin.insertImageIntoActiveTarget(file);
+              await this.plugin.insertImageIntoActiveTarget(file, { mdAsLink });
               this.close();
             });
           })
@@ -5709,7 +7320,7 @@ class InsertImageModal extends Modal {
       .addButton((btn) =>
         btn.setButtonText("Vaultから選ぶ").onClick(() => {
           new VaultImageSuggestModal(this.app, async (file) => {
-            await this.plugin.insertImageIntoActiveTarget(file);
+            await this.plugin.insertImageIntoActiveTarget(file, { mdAsLink });
             this.close();
           }).open();
         })
@@ -5721,14 +7332,14 @@ class InsertImageModal extends Modal {
     ) {
       new Setting(contentEl)
         .setName("直前に切り抜いてコピーした画像")
-        .setDesc("「✂️ 切抜AI」でコピーした画像を貼り付けます")
+        .setDesc("「切抜AI」でコピーした画像を貼り付けます")
         .addButton((btn) =>
           btn.setButtonText("コピーした画像を貼り付け").onClick(async () => {
             const f = this.app.vault.getAbstractFileByPath(
               this.plugin.lassoClipboard.imagePath
             );
             if (f instanceof TFile) {
-              await this.plugin.insertImageIntoActiveTarget(f);
+              await this.plugin.insertImageIntoActiveTarget(f, { mdAsLink });
             }
             this.close();
           })
@@ -5994,14 +7605,12 @@ class ChangePageTemplateModal extends Modal {
             paperType = "template";
             templatePath = v.slice(5);
           } else {
-            paperType = valOrDefault(v);
+            paperType = v || "grid";
             templatePath = "";
           }
           updateVisibility();
         });
       });
-
-    const valOrDefault = (v) => v || "grid";
 
     new Setting(contentEl)
       .setName("ファイルからテンプレート追加")
