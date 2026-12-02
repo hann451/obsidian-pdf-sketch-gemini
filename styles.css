@@ -348,7 +348,38 @@
   cursor: pointer;
 }
 
-/* ===== PDF直接書き込み＆画像配置レイヤー ===== */
+/* ===== iPadOS 書き出し遅延防止・長押しコールアウト抑制 ===== */
+.pdf-sketch-dock,
+.pdf-sketch-overlay,
+.pdf-sketch-board-wrap,
+.pdf-sketch-static-canvas,
+.pdf-sketch-canvas,
+.pdf-direct-img-canvas,
+.pdf-direct-ink-canvas,
+.pdf-direct-active-canvas,
+.gnote-scroll-container,
+.gnote-page,
+.gnote-bg-canvas,
+.gnote-img-canvas,
+.gnote-ink-canvas,
+.gnote-active-canvas,
+.md-direct-img-canvas,
+.md-direct-ink-canvas,
+.md-direct-active-canvas {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.page:has(> canvas.pdf-direct-active-canvas.is-writing),
+.pdf-sketch-md-host:has(> canvas.md-direct-active-canvas.is-writing) {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* ===== PDF直接書き込み＆画像配置レイヤー（2層 Static / Active 分離） ===== */
 .pdf-direct-img-canvas {
   position: absolute;
   inset: 0;
@@ -367,7 +398,16 @@
   pointer-events: none;
 }
 
-.pdf-direct-ink-canvas.is-writing {
+.pdf-direct-active-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 21;
+  pointer-events: none;
+}
+
+.pdf-direct-active-canvas.is-writing {
   cursor: crosshair;
 }
 
@@ -545,15 +585,29 @@
   height: 48vh;
 }
 
+.pdf-sketch-static-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
+  display: block;
+}
+
 .pdf-sketch-canvas {
+  position: relative;
+  z-index: 2;
   display: block;
   touch-action: none;
+  cursor: crosshair;
 }
 
 .pdf-sketch-zoom-badge {
   position: absolute;
   right: 8px;
   bottom: 6px;
+  z-index: 3;
   background: rgba(255, 255, 255, 0.85);
   color: #444;
   font-size: 11px;
@@ -707,7 +761,7 @@
   position: absolute;
   top: 8px;
   right: 10px;
-  z-index: 3;
+  z-index: 5;
   font-size: 11px;
   color: #555;
   background: rgba(255, 255, 255, 0.85);
@@ -741,9 +795,19 @@
   width: 100%;
   height: 100%;
   z-index: 3;
+  pointer-events: none;
 }
 
-.gnote-ink-canvas.is-writing {
+.gnote-active-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.gnote-active-canvas.is-writing {
   cursor: crosshair;
 }
 
@@ -888,6 +952,14 @@
   pointer-events: none;
 }
 
-.md-direct-ink-canvas.is-writing {
+.md-direct-active-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 16;
+  pointer-events: none;
+}
+
+.md-direct-active-canvas.is-writing {
   cursor: crosshair;
 }

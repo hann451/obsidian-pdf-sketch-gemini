@@ -1,7 +1,7 @@
 {
   "id": "pdf-sketch-gemini",
   "name": "PDF Sketch & Gemini",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "minAppVersion": "1.5.0",
   "description": "Select an area on a PDF, sketch with Pencil, write directly on PDFs, create A4 notes, and ask Gemini.",
   "author": "Dice",
