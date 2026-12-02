@@ -1,4 +1,4 @@
-/* ===== 右側フローティング・ショートカットドック ===== */
+/* ===== 右側フローティング・ショートカットドック（刷新版） ===== */
 .pdf-sketch-dock {
   position: fixed;
   right: 10px;
@@ -7,7 +7,7 @@
   z-index: 9000;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .pdf-sketch-dock-main,
@@ -19,11 +19,17 @@
   background: var(--background-primary);
   border: 1px solid var(--background-modifier-border);
   border-radius: 14px;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.22);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.24);
 }
 
 .pdf-sketch-dock-subbar {
   display: none;
+  width: 146px;
+  padding: 9px;
+  gap: 7px;
+  max-height: 84vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .pdf-sketch-dock-subbar.is-open {
@@ -36,52 +42,184 @@
 }
 
 .pdf-sketch-dock-btn {
-  width: 42px;
-  height: 42px;
-  padding: 0;
+  width: 46px;
+  height: 46px;
+  padding: 2px;
   border-radius: 10px;
-  font-size: 17px;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 2px;
   cursor: pointer;
 }
 
+.pdf-sketch-dock-main-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.pdf-sketch-dock-main-label {
+  font-size: 9px;
+  line-height: 1;
+  font-weight: 600;
+}
+
 .pdf-sketch-dock-collapse {
-  height: 28px;
-  font-size: 11px;
+  height: 26px;
   color: var(--text-muted);
 }
 
 .pdf-sketch-dock-btn.is-dimmed {
-  opacity: 0.45;
+  opacity: 0.42;
 }
 
 .pdf-sketch-dock-btn.is-active,
-.pdf-sketch-dock-subbtn.is-active {
+.pdf-sketch-dock-tool-item.is-active,
+.pdf-sketch-dock-size-btn.is-active,
+.pdf-sketch-dock-action-btn.is-active {
   background: var(--interactive-accent);
   color: var(--text-on-accent);
+  border-color: var(--interactive-accent);
 }
 
-.pdf-sketch-dock-subbtn {
-  width: 36px;
-  height: 34px;
-  padding: 0;
+.pdf-sketch-dock-section-title {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+
+.pdf-sketch-dock-section-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.pdf-sketch-dock-size-val {
+  font-size: 10px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pdf-sketch-dock-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 4px;
+}
+
+.pdf-sketch-dock-tool-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 5px 2px;
   border-radius: 8px;
-  font-size: 12px;
+  cursor: pointer;
+  height: 40px;
+}
+
+.pdf-sketch-dock-tool-icon {
   display: flex;
   align-items: center;
   justify-content: center;
+  line-height: 1;
+}
+
+.pdf-sketch-dock-tool-label {
+  font-size: 10px;
+  line-height: 1;
+}
+
+.pdf-sketch-dock-size-presets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.pdf-sketch-dock-size-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 4px 2px;
+  border-radius: 7px;
+  font-size: 10px;
+  cursor: pointer;
+  height: 26px;
+}
+
+.pdf-sketch-size-dot {
+  border-radius: 50%;
+  background: currentColor;
+  display: inline-block;
+}
+
+.pdf-sketch-dock-slider {
+  width: 100%;
+  margin: 0;
   cursor: pointer;
 }
 
-.pdf-sketch-color-dot {
-  width: 14px;
-  height: 14px;
+.pdf-sketch-dock-color-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+  justify-items: center;
+  padding: 2px 0;
+}
+
+.pdf-sketch-color-swatch {
+  width: 24px;
+  height: 24px;
+  padding: 0;
   border-radius: 50%;
-  border: 1.5px solid rgba(255, 255, 255, 0.9);
+  border: 2px solid rgba(255, 255, 255, 0.9);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25);
-  display: inline-block;
+  cursor: pointer;
+  position: relative;
+}
+
+.pdf-sketch-color-swatch.is-active {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 2px var(--interactive-accent);
+}
+
+.pdf-sketch-color-custom {
+  background: conic-gradient(#ef4444, #eab308, #22c55e, #3b82f6, #a855f7, #ef4444);
+  overflow: hidden;
+  display: block;
+}
+
+.pdf-sketch-color-picker-input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+}
+
+.pdf-sketch-dock-action-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.pdf-sketch-dock-action-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 28px;
+  padding: 2px 4px;
+  border-radius: 7px;
+  font-size: 10px;
+  cursor: pointer;
 }
 
 /* ===== PDF直接書き込みレイヤー ===== */
@@ -98,13 +236,46 @@
   cursor: crosshair;
 }
 
-/* ===== 範囲選択オーバーレイ ===== */
+/* ===== 範囲選択オーバーレイ（四角＆投げ縄） ===== */
 .pdf-sketch-overlay {
   position: fixed;
   inset: 0;
   z-index: 9999;
   background: rgba(0, 0, 0, 0.15);
   touch-action: none;
+}
+
+.pdf-sketch-overlay-bar {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10002;
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 12px;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25);
+}
+
+.pdf-sketch-overlay-bar button {
+  padding: 6px 12px;
+  font-size: 12px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.pdf-sketch-overlay-bar button.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.pdf-sketch-overlay-canvas {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
 }
 
 .pdf-sketch-selection-box {
@@ -117,7 +288,7 @@
 
 .pdf-sketch-hint {
   position: fixed;
-  top: 24px;
+  top: 68px;
   left: 50%;
   transform: translateX(-50%);
   background: var(--background-primary);
@@ -420,16 +591,85 @@
   pointer-events: none;
 }
 
-.gnote-ink-canvas {
+.gnote-img-canvas {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   z-index: 2;
+  pointer-events: none;
+}
+
+.gnote-ink-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 3;
 }
 
 .gnote-ink-canvas.is-writing {
   cursor: crosshair;
+}
+
+/* ===== 投げ縄・画像選択ツールバー ===== */
+.gnote-selection-bar {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  gap: 4px;
+  padding: 4px 6px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+  flex-wrap: nowrap;
+}
+
+.gnote-selection-bar button {
+  padding: 3px 8px;
+  font-size: 11px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+/* ===== 保存先フォルダ選択・新規作成UI ===== */
+.pdf-sketch-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.pdf-sketch-folder-label {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.pdf-sketch-folder-select {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  font-size: 12px;
+}
+
+.pdf-sketch-folder-newbtn {
+  padding: 4px 8px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.pdf-sketch-folder-create-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 10px;
+}
+
+.pdf-sketch-folder-create-input {
+  flex: 1;
+  min-width: 0;
 }
 
 .gnote-pull-footer {
