@@ -22,8 +22,8 @@
 }
 
 .pdf-sketch-dock-main {
-  gap: 5px;
-  padding: 6px;
+  gap: 4px;
+  padding: 5px;
   width: 58px;
   max-height: 92vh;
   overflow-y: auto;
@@ -51,8 +51,8 @@
 
 .pdf-sketch-dock-btn {
   width: 44px;
-  min-height: 40px;
-  padding: 3px 2px;
+  min-height: 36px;
+  padding: 2px;
   border-radius: 10px;
   display: flex;
   flex-direction: column;
@@ -185,7 +185,7 @@
 
 .pdf-sketch-style-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 6px;
 }
 
@@ -480,7 +480,7 @@
 .pdf-sketch-popup {
   position: fixed;
   z-index: 10000;
-  max-height: 88vh;
+  max-height: 84vh;
   overflow-y: auto;
   background: var(--background-primary);
   border: 1px solid var(--background-modifier-border);
@@ -962,4 +962,215 @@
 
 .md-direct-active-canvas.is-writing {
   cursor: crosshair;
+}
+
+/* ===== 手書きページ逆引きサムネイル一覧 ===== */
+.pdf-ink-index-root {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  height: 100%;
+  overflow-y: auto;
+}
+
+.pdf-ink-index-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.pdf-ink-index-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pdf-ink-index-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.pdf-ink-index-title-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--interactive-accent);
+}
+
+.pdf-ink-index-refresh-btn {
+  padding: 4px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.pdf-ink-index-select {
+  width: 100%;
+  height: 30px;
+  font-size: 12px;
+}
+
+.pdf-ink-index-summary {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.pdf-ink-index-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pdf-ink-index-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.pdf-ink-index-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--interactive-accent);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+}
+
+.pdf-ink-index-thumb-wrap {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--background-modifier-border);
+  background: #ffffff;
+}
+
+.pdf-ink-index-canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.pdf-ink-index-ink-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.pdf-ink-index-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.pdf-ink-index-page {
+  font-weight: 700;
+  color: var(--text-normal);
+}
+
+.pdf-ink-index-badges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.pdf-ink-index-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+}
+
+.pdf-ink-index-empty {
+  padding: 16px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--background-modifier-border);
+  background: var(--background-secondary);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.pdf-ink-index-empty-sub {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+/* ===== v0.7.0 追加UI（入力セレクト・図形・テキスト・スタンプ・文字起こし） ===== */
+.pdf-sketch-input-select {
+  width: 100%;
+  height: 30px;
+  font-size: 12px;
+}
+
+.pdf-sketch-shape-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.pdf-sketch-stamp-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.pdf-sketch-stamp-btn {
+  padding: 10px 8px;
+  font-size: 13px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.pdf-sketch-text-input {
+  width: 100%;
+  min-height: 92px;
+  resize: vertical;
+  margin-top: 6px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.pdf-sketch-modal-color-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 6px;
+}
+
+.pdf-sketch-modal-size-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.pdf-sketch-modal-size-row button.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.pdf-sketch-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
 }
