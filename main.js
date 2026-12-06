@@ -60,7 +60,6 @@ const DEFAULT_SETTINGS = {
   activePenColorSetId: "standard",
   highlightColors: DEFAULT_HIGHLIGHT_COLORS,
   tapeColor: "#ffd66e",
-  inputMode: "smart",
   dynamicStrokeFeel: true,
   includeFullPdfByDefault: true,
   uploadedPdfCache: {},
@@ -1535,6 +1534,8 @@ function attachMultiTouchTapGestures(el, plugin, { isPenDrawing, onUndo, onRedo 
     maxFingers = 0;
     cancelled = false;
     startPositions.clear();
+    el._multiTouchActive = false;
+    el._touchActionUnrolled = false;
   };
 
   el.addEventListener(
@@ -1545,13 +1546,15 @@ function attachMultiTouchTapGestures(el, plugin, { isPenDrawing, onUndo, onRedo 
         return;
       }
       if (typeof isPenDrawing === "function" && isPenDrawing()) {
-        cancelled = true;
+        // ペン描画中のタッチは「進行中の指ジェスチャー」がある時だけ打ち消す。
+        // ジェスチャーが無い時に cancelled を立てると、次のタップ判定まで残ってしまう。
+        if (gestureActive) cancelled = true;
         return;
       }
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i];
         if (t.touchType === "stylus") {
-          cancelled = true;
+          if (gestureActive) cancelled = true;
           return;
         }
         if (!startPositions.has(t.identifier)) {
@@ -1560,6 +1563,7 @@ function attachMultiTouchTapGestures(el, plugin, { isPenDrawing, onUndo, onRedo 
       }
       if (!gestureActive) {
         gestureActive = true;
+        el._multiTouchActive = true;
         startTime = Date.now();
         maxFingers = e.touches.length;
       } else {
@@ -1589,11 +1593,20 @@ function attachMultiTouchTapGestures(el, plugin, { isPenDrawing, onUndo, onRedo 
   el.addEventListener(
     "touchend",
     (e) => {
-      if (!gestureActive) return;
+      if (!gestureActive) {
+        // ジェスチャー外の touchend でも残留フラグは掃除する (状態リーク防止)。
+        if (e.touches.length === 0) {
+          cancelled = false;
+          startPositions.clear();
+        }
+        return;
+      }
       if (e.touches.length > 0) return;
       const elapsed = Date.now() - startTime;
+      const hasUnrolledTouchStroke = !!el._touchActionUnrolled;
       const valid =
         !cancelled &&
+        !hasUnrolledTouchStroke &&
         plugin.directWriteMode &&
         elapsed <= 350 &&
         (maxFingers === 2 || maxFingers === 3);
@@ -1911,6 +1924,20 @@ class GoodNotesNotebookView extends TextFileView {
         }
         if (e.touches.length !== 1 || this.isPinching) return;
         const t = e.touches[0];
+        if (this.plugin.directWriteMode) {
+          const mode =
+            typeof this.plugin.getInputMode === "function"
+              ? this.plugin.getInputMode()
+              : "smart";
+          if (mode !== "pencil") return;
+          const isOnActiveCanvas = (el) =>
+            !!(
+              el &&
+              ((typeof el.closest === "function" && el.closest("canvas.gnote-active-canvas")) ||
+                (el.classList && el.classList.contains("gnote-active-canvas")))
+            );
+          if (isOnActiveCanvas(e.target) || isOnActiveCanvas(t.target)) return;
+        }
         if (t.touchType === "stylus") return;
 
         const distToBottom =
@@ -2948,6 +2975,7 @@ class GoodNotesNotebookView extends TextFileView {
     let dragLastPt = null;
     let resizeStartBounds = null;
     let resizeSnapshot = null;
+    let strokeRedoSnapshot = null;
     let activeRafId = null;
 
     const cancelActiveRaf = () => {
@@ -2986,7 +3014,9 @@ class GoodNotesNotebookView extends TextFileView {
 
     attachMultiTouchTapGestures(canvas, this.plugin, {
       isPenDrawing: () =>
-        activePointerType === "pen" && !!(activeStroke || shapeOrigin || lassoPts || laserPts),
+        activePointerType === "pen" &&
+        (activePointerId !== null ||
+          !!(activeStroke || shapeOrigin || lassoPts || laserPts || eraserCursor || erasedSomething)),
       onUndo: () => this.undo(),
       onRedo: () => this.redo(),
     });
@@ -3040,21 +3070,54 @@ class GoodNotesNotebookView extends TextFileView {
       (e) => {
         if (e.touches.length >= 2) {
           if (dragSelMode) {
+            const wasTouchDrag = activePointerType === "touch";
             dragSelMode = null;
             dragLastPt = null;
             resizeStartBounds = null;
             resizeSnapshot = null;
             activePointerId = null;
+            activePointerType = "";
             sampler.reset();
+            if (wasTouchDrag) {
+              if (this.undoStack.length > 0) {
+                const popped = this.undoStack.pop();
+                if (popped && popped.pageIndex === entry.idx) {
+                  entry.pageDef.strokes = popped.strokesSnapshot;
+                  entry.pageDef.images = popped.imagesSnapshot || [];
+                  entry.pageDef.texts = popped.textsSnapshot || [];
+                  if (this.selection && this.selection.pageIndex === entry.idx) {
+                    const nextB = this.computeSelectionBounds(
+                      entry.idx,
+                      this.selection.strokeIndices,
+                      this.selection.imageIndices,
+                      this.selection.textIndices || new Set()
+                    );
+                    if (nextB) this.selection.boundsNorm = nextB;
+                  }
+                  this.renderPageImages(entry);
+                  this.renderPageInk(entry);
+                  this.positionSelectionBar();
+                }
+              }
+              if (strokeRedoSnapshot !== null) {
+                this.redoStack = strokeRedoSnapshot;
+              }
+              canvas._touchActionUnrolled = false;
+              canvas._multiTapRolledBack = Date.now();
+            }
+            strokeRedoSnapshot = null;
           } else if (
             activePointerType === "touch" &&
             ((activeStroke && activeStroke.points.length <= 4) ||
               shapeOrigin ||
               lassoPts ||
               laserPts ||
-              textTapStart)
+              textTapStart ||
+              erasedSomething ||
+              eraserCursor)
           ) {
-            const hadUndo = !!(activeStroke || shapeOrigin);
+            const wasErased = erasedSomething;
+            const hadUndo = !!(activeStroke || shapeOrigin || erasedSomething || eraserCursor);
             straightener.end();
             activeStroke = null;
             shapeOrigin = null;
@@ -3062,10 +3125,27 @@ class GoodNotesNotebookView extends TextFileView {
             lassoPts = null;
             laserPts = null;
             textTapStart = null;
+            erasedSomething = false;
+            eraserCursor = null;
             predictedPoints = null;
             activePointerId = null;
+            activePointerType = "";
             sampler.reset();
-            if (hadUndo && this.undoStack.length > 0) this.undoStack.pop();
+            if (hadUndo) {
+              if (this.undoStack.length > 0) {
+                const popped = this.undoStack.pop();
+                if (wasErased && popped && popped.pageIndex === entry.idx) {
+                  entry.pageDef.strokes = popped.strokesSnapshot;
+                  this.renderPageInk(entry);
+                }
+              }
+              if (strokeRedoSnapshot !== null) {
+                this.redoStack = strokeRedoSnapshot;
+              }
+            }
+            strokeRedoSnapshot = null;
+            canvas._touchActionUnrolled = false;
+            canvas._multiTapRolledBack = Date.now();
             flushActiveLayer();
           }
         }
@@ -3075,23 +3155,23 @@ class GoodNotesNotebookView extends TextFileView {
 
     canvas.addEventListener("pointerdown", (e) => {
       if (!this.plugin.directWriteMode) return;
-
-      const startSample = sampler.begin(e, canvas);
-      const pt = mapSampleToNorm(
-        startSample.rect,
-        startSample.clientX,
-        startSample.clientY,
-        startSample.p
-      );
-      const w = entry._inkCssW || startSample.rect.width || 1;
-      const h = entry._inkCssH || startSample.rect.height || 1;
+      if (activePointerId !== null) return;
 
       if (this.selection && this.selection.pageIndex === entry.idx) {
+        const rect = canvas.getBoundingClientRect();
+        const wHit = entry._inkCssW || rect.width || 1;
+        const hHit = entry._inkCssH || rect.height || 1;
+        const hitPt = mapSampleToNorm(rect, e.clientX, e.clientY, 0.5);
         const b = this.selection.boundsNorm;
         const hit = hitTestSelectionBox(
-          { x: b.minX * w, y: b.minY * h, w: (b.maxX - b.minX) * w, h: (b.maxY - b.minY) * h },
-          pt.x * w,
-          pt.y * h
+          {
+            x: b.minX * wHit,
+            y: b.minY * hHit,
+            w: (b.maxX - b.minX) * wHit,
+            h: (b.maxY - b.minY) * hHit,
+          },
+          hitPt.x * wHit,
+          hitPt.y * hHit
         );
         if (hit) {
           this.plugin.closeDockPopover();
@@ -3100,17 +3180,30 @@ class GoodNotesNotebookView extends TextFileView {
           try {
             canvas.setPointerCapture(e.pointerId);
           } catch (_) {}
+          const startSample = sampler.begin(e, canvas);
+          const pt = mapSampleToNorm(
+            startSample.rect,
+            startSample.clientX,
+            startSample.clientY,
+            startSample.p
+          );
           activePointerId = e.pointerId;
           activePointerType = e.pointerType || "";
+          if (activePointerType === "touch") {
+            canvas._touchActionUnrolled = true;
+            canvas._multiTapRolledBack = 0;
+          }
 
           if (hit === "move") {
             dragSelMode = "move";
             dragLastPt = pt;
+            strokeRedoSnapshot = this.redoStack.slice();
             this.pushUndo(entry.idx);
             return;
           }
           dragSelMode = hit;
           resizeStartBounds = { ...b };
+          strokeRedoSnapshot = this.redoStack.slice();
           this.pushUndo(entry.idx);
           resizeSnapshot = { strokes: new Map(), images: new Map(), texts: new Map() };
           this.selection.strokeIndices.forEach((idx) => {
@@ -3135,7 +3228,6 @@ class GoodNotesNotebookView extends TextFileView {
       }
 
       if (!this.plugin.shouldAcceptInkPointer(e)) {
-        sampler.reset();
         return;
       }
 
@@ -3146,8 +3238,22 @@ class GoodNotesNotebookView extends TextFileView {
         canvas.setPointerCapture(e.pointerId);
       } catch (_) {}
 
+      const startSample = sampler.begin(e, canvas);
+      const pt = mapSampleToNorm(
+        startSample.rect,
+        startSample.clientX,
+        startSample.clientY,
+        startSample.p
+      );
+      const w = entry._inkCssW || startSample.rect.width || 1;
+      const h = entry._inkCssH || startSample.rect.height || 1;
+
       activePointerId = e.pointerId;
       activePointerType = e.pointerType || "";
+      if (activePointerType === "touch") {
+        canvas._touchActionUnrolled = true;
+        canvas._multiTapRolledBack = 0;
+      }
 
       if (this.plugin.directPenTool === "lasso") {
         this.clearSelectionUI();
@@ -3170,6 +3276,7 @@ class GoodNotesNotebookView extends TextFileView {
       }
 
       if (this.plugin.directPenTool === "shape") {
+        strokeRedoSnapshot = this.redoStack.slice();
         this.pushUndo(entry.idx);
         shapeOrigin = pt;
         const cfg = this.plugin.getActivePenConfig();
@@ -3190,6 +3297,7 @@ class GoodNotesNotebookView extends TextFileView {
       }
 
       if (this.plugin.directPenTool === "eraser") {
+        strokeRedoSnapshot = this.redoStack.slice();
         this.pushUndo(entry.idx);
         erasedSomething = false;
         eraseAt(pt);
@@ -3197,6 +3305,7 @@ class GoodNotesNotebookView extends TextFileView {
       }
 
       const cfg = this.plugin.getActivePenConfig();
+      strokeRedoSnapshot = this.redoStack.slice();
       this.pushUndo(entry.idx);
       activeStroke = {
         tool: cfg.tool,
@@ -3411,6 +3520,9 @@ class GoodNotesNotebookView extends TextFileView {
       if (activePointerId !== e.pointerId) return;
       activePointerId = null;
       activePointerType = "";
+      if (!canvas._multiTouchActive) {
+        canvas._touchActionUnrolled = false;
+      }
       cancelActiveRaf();
       sampler.reset();
       straightener.end();
@@ -3422,12 +3534,14 @@ class GoodNotesNotebookView extends TextFileView {
         dragLastPt = null;
         resizeStartBounds = null;
         resizeSnapshot = null;
+        strokeRedoSnapshot = null;
         this.requestSave();
         return;
       }
 
       if (laserPts) {
         laserPts = null;
+        strokeRedoSnapshot = null;
         flushActiveLayer();
         return;
       }
@@ -3435,6 +3549,7 @@ class GoodNotesNotebookView extends TextFileView {
       if (textTapStart) {
         const tapPt = textTapStart;
         textTapStart = null;
+        strokeRedoSnapshot = null;
         if (e.type !== "pointercancel") {
           new TextBoxModal(this.app, this.plugin, {
             onConfirm: ({ text, color, sizeNorm }) => {
@@ -3468,9 +3583,12 @@ class GoodNotesNotebookView extends TextFileView {
         const dragPx = Math.hypot((endPt.x - origin.x) * w, (endPt.y - origin.y) * h);
         if (e.type === "pointercancel" || dragPx < 6) {
           if (this.undoStack.length > 0) this.undoStack.pop();
+          if (strokeRedoSnapshot !== null) this.redoStack = strokeRedoSnapshot;
+          strokeRedoSnapshot = null;
           flushActiveLayer();
           return;
         }
+        strokeRedoSnapshot = null;
         preview.points = buildShapeStrokePoints(this.plugin.shapeType || "rect", origin, endPt, {
           yKey: "y",
           scaleX: w,
@@ -3483,6 +3601,7 @@ class GoodNotesNotebookView extends TextFileView {
       }
 
       if (lassoPts) {
+        strokeRedoSnapshot = null;
         const poly = lassoPts;
         lassoPts = null;
         const w = entry._inkCssW || canvas.clientWidth || 1;
@@ -3546,15 +3665,21 @@ class GoodNotesNotebookView extends TextFileView {
         delete activeStroke._straightened;
         entry.pageDef.strokes.push(activeStroke);
         activeStroke = null;
+        strokeRedoSnapshot = null;
         this.renderPageInk(entry);
         this.requestSave();
       } else if (this.plugin.directPenTool === "eraser") {
         flushActiveLayer();
         if (erasedSomething) {
           this.requestSave();
-        } else if (this.undoStack.length > 0) {
-          this.undoStack.pop();
+        } else {
+          if (this.undoStack.length > 0) this.undoStack.pop();
+          if (strokeRedoSnapshot !== null) this.redoStack = strokeRedoSnapshot;
         }
+        erasedSomething = false;
+        strokeRedoSnapshot = null;
+      } else {
+        strokeRedoSnapshot = null;
       }
     };
 
@@ -4305,11 +4430,12 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
   }
 
-  resolveInitialInputMode() {
-    if (["smart", "pencil", "all"].includes(this.settings?.inputMode)) {
-      return this.settings.inputMode;
+  resolveInitialInputMode(rawData = null) {
+    const src = rawData && typeof rawData === "object" ? rawData : this.settings;
+    if (["smart", "pencil", "all"].includes(src?.inputMode)) {
+      return src.inputMode;
     }
-    if (this.settings && this.settings.directPencilOnly === false) {
+    if (src && src.directPencilOnly === false) {
       return "all";
     }
     return "smart";
@@ -4733,6 +4859,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           this.openPopover = this.openPopover === "pen" ? null : "pen";
         }
         this.refreshDockUI();
+        if (!alreadyActive) this.scheduleInkSync();
         this.updateAllInkCanvasInteractivity();
       }
     );
@@ -4767,6 +4894,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           this.openPopover = this.openPopover === "highlighter" ? null : "highlighter";
         }
         this.refreshDockUI();
+        if (!alreadyActive) this.scheduleInkSync();
         this.updateAllInkCanvasInteractivity();
       }
     );
@@ -4793,6 +4921,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           this.openPopover = this.openPopover === "eraser" ? null : "eraser";
         }
         this.refreshDockUI();
+        if (!alreadyActive) this.scheduleInkSync();
         this.updateAllInkCanvasInteractivity();
       }
     );
@@ -4816,6 +4945,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           this.openPopover = this.openPopover === "shape" ? null : "shape";
         }
         this.refreshDockUI();
+        if (!alreadyActive) this.scheduleInkSync();
         this.updateAllInkCanvasInteractivity();
       }
     );
@@ -4839,6 +4969,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         this.directPenTool = "text";
         this.openPopover = null;
         this.refreshDockUI();
+        this.scheduleInkSync();
         this.updateAllInkCanvasInteractivity();
       }
     );
@@ -4873,6 +5004,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         this.directPenTool = "laser";
         this.openPopover = null;
         this.refreshDockUI();
+        this.scheduleInkSync();
         this.updateAllInkCanvasInteractivity();
       }
     );
@@ -4914,6 +5046,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           this.openPopover = this.openPopover === "lasso" ? null : "lasso";
         }
         this.refreshDockUI();
+        if (!alreadyActive) this.scheduleInkSync();
         this.updateAllInkCanvasInteractivity();
       }
     );
@@ -6305,6 +6438,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     let dragLastPt = null;
     let resizeStartBounds = null;
     let resizeSnapshot = null;
+    let strokeRedoSnapshot = null;
     let activeRafId = null;
 
     const cancelActiveRaf = () => {
@@ -6343,7 +6477,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     attachMultiTouchTapGestures(activeCanvas, this, {
       isPenDrawing: () =>
-        activePointerType === "pen" && !!(activeStroke || shapeOrigin || lassoPts || laserPts),
+        activePointerType === "pen" &&
+        (activePointerId !== null ||
+          !!(activeStroke || shapeOrigin || lassoPts || laserPts || eraserCursor || erasedSomething)),
       onUndo: () => this.undoDirectInk(),
       onRedo: () => this.redoDirectInk(),
     });
@@ -6706,22 +6842,63 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       (e) => {
         if (e.touches.length >= 2) {
           if (dragMode) {
+            const wasTouchDrag = activePointerType === "touch";
             dragMode = null;
             dragLastPt = null;
             resizeStartBounds = null;
             resizeSnapshot = null;
             activePointerId = null;
+            activePointerType = "";
             activeCanvas._isDrawing = false;
             sampler.reset();
+            if (wasTouchDrag) {
+              if (this.directUndoStack.length > 0) {
+                const popped = this.directUndoStack.pop();
+                const info = getPageInfo();
+                if (
+                  popped &&
+                  info &&
+                  info.pdfFile.path === popped.pdfPath &&
+                  info.pageNumber === popped.pageNumber
+                ) {
+                  info.data.pages[info.pageNumber] = popped.strokesSnapshot;
+                  if (!info.data.pageImages) info.data.pageImages = {};
+                  info.data.pageImages[info.pageNumber] = popped.imagesSnapshot || [];
+                  if (!info.data.texts) info.data.texts = {};
+                  info.data.texts[info.pageNumber] = popped.textsSnapshot || [];
+                  if (canvas._pdfSelection) {
+                    const nextB = computeBounds(
+                      getPageInfo(),
+                      canvas._pdfSelection.strokeIndices,
+                      canvas._pdfSelection.imageIndices,
+                      canvas._pdfSelection.textIndices || new Set()
+                    );
+                    if (nextB) canvas._pdfSelection.boundsNorm = nextB;
+                  }
+                  this.renderPdfPageImages(canvas._imgCanvas, info.data.pageImages[info.pageNumber]);
+                  this.renderPageInkCanvas(canvas, info.data.pages[info.pageNumber]);
+                  positionPdfBar();
+                }
+              }
+              if (strokeRedoSnapshot !== null) {
+                this.directRedoStack = strokeRedoSnapshot;
+              }
+              activeCanvas._touchActionUnrolled = false;
+              activeCanvas._multiTapRolledBack = Date.now();
+            }
+            strokeRedoSnapshot = null;
           } else if (
             activePointerType === "touch" &&
             ((activeStroke && activeStroke.points.length <= 4) ||
               shapeOrigin ||
               lassoPts ||
               laserPts ||
-              textTapStart)
+              textTapStart ||
+              erasedSomething ||
+              eraserCursor)
           ) {
-            const hadUndo = !!(activeStroke || shapeOrigin);
+            const wasErased = erasedSomething;
+            const hadUndo = !!(activeStroke || shapeOrigin || erasedSomething || eraserCursor);
             straightener.end();
             activeStroke = null;
             shapeOrigin = null;
@@ -6729,11 +6906,37 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
             lassoPts = null;
             laserPts = null;
             textTapStart = null;
+            erasedSomething = false;
+            eraserCursor = null;
             predictedPoints = null;
             activePointerId = null;
+            activePointerType = "";
             activeCanvas._isDrawing = false;
             sampler.reset();
-            if (hadUndo && this.directUndoStack.length > 0) this.directUndoStack.pop();
+            if (hadUndo) {
+              if (this.directUndoStack.length > 0) {
+                const popped = this.directUndoStack.pop();
+                if (wasErased && popped) {
+                  const info = getPageInfo();
+                  if (
+                    info &&
+                    info.pdfFile.path === popped.pdfPath &&
+                    info.pageNumber === popped.pageNumber
+                  ) {
+                    info.data.pages[info.pageNumber] = popped.strokesSnapshot;
+                    this.renderPageInkCanvas(canvas, popped.strokesSnapshot, {
+                      skipActiveSync: true,
+                    });
+                  }
+                }
+              }
+              if (strokeRedoSnapshot !== null) {
+                this.directRedoStack = strokeRedoSnapshot;
+              }
+            }
+            strokeRedoSnapshot = null;
+            activeCanvas._touchActionUnrolled = false;
+            activeCanvas._multiTapRolledBack = Date.now();
             flushActiveLayer();
           }
         }
@@ -6743,26 +6946,26 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     activeCanvas.addEventListener("pointerdown", (e) => {
       if (!this.directWriteMode) return;
+      if (activePointerId !== null) return;
 
       const info = getPageInfo();
       if (!info) return;
 
-      const startSample = sampler.begin(e, activeCanvas);
-      const pt = mapSampleToNorm(
-        startSample.rect,
-        startSample.clientX,
-        startSample.clientY,
-        startSample.p
-      );
-      const w = canvas._cssW || startSample.rect.width || 1;
-      const h = canvas._cssH || startSample.rect.height || 1;
-
       if (canvas._pdfSelection?.boundsNorm) {
+        const rect = activeCanvas.getBoundingClientRect();
+        const wHit = canvas._cssW || rect.width || 1;
+        const hHit = canvas._cssH || rect.height || 1;
+        const hitPt = mapSampleToNorm(rect, e.clientX, e.clientY, 0.5);
         const b = canvas._pdfSelection.boundsNorm;
         const hit = hitTestSelectionBox(
-          { x: b.minX * w, y: b.minY * h, w: (b.maxX - b.minX) * w, h: (b.maxY - b.minY) * h },
-          pt.x * w,
-          pt.y * h
+          {
+            x: b.minX * wHit,
+            y: b.minY * hHit,
+            w: (b.maxX - b.minX) * wHit,
+            h: (b.maxY - b.minY) * hHit,
+          },
+          hitPt.x * wHit,
+          hitPt.y * hHit
         );
         if (hit) {
           this.closeDockPopover();
@@ -6771,18 +6974,31 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           try {
             activeCanvas.setPointerCapture(e.pointerId);
           } catch (_) {}
+          const startSample = sampler.begin(e, activeCanvas);
+          const pt = mapSampleToNorm(
+            startSample.rect,
+            startSample.clientX,
+            startSample.clientY,
+            startSample.p
+          );
           activePointerId = e.pointerId;
           activePointerType = e.pointerType || "";
           activeCanvas._isDrawing = true;
+          if (activePointerType === "touch") {
+            activeCanvas._touchActionUnrolled = true;
+            activeCanvas._multiTapRolledBack = 0;
+          }
 
           if (hit === "move") {
             dragMode = "move";
             dragLastPt = pt;
+            strokeRedoSnapshot = this.directRedoStack.slice();
             this.pushPdfUndo(info.pdfFile.path, info.pageNumber, info.strokes, info.images, info.texts);
             return;
           }
           dragMode = hit;
           resizeStartBounds = { ...b };
+          strokeRedoSnapshot = this.directRedoStack.slice();
           this.pushPdfUndo(info.pdfFile.path, info.pageNumber, info.strokes, info.images, info.texts);
           resizeSnapshot = { strokes: new Map(), images: new Map(), texts: new Map() };
           canvas._pdfSelection.strokeIndices.forEach((idx) => {
@@ -6807,7 +7023,6 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
 
       if (!this.shouldAcceptInkPointer(e)) {
-        sampler.reset();
         return;
       }
 
@@ -6818,9 +7033,23 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         activeCanvas.setPointerCapture(e.pointerId);
       } catch (_) {}
 
+      const startSample = sampler.begin(e, activeCanvas);
+      const pt = mapSampleToNorm(
+        startSample.rect,
+        startSample.clientX,
+        startSample.clientY,
+        startSample.p
+      );
+      const w = canvas._cssW || startSample.rect.width || 1;
+      const h = canvas._cssH || startSample.rect.height || 1;
+
       activePointerId = e.pointerId;
       activePointerType = e.pointerType || "";
       activeCanvas._isDrawing = true;
+      if (activePointerType === "touch") {
+        activeCanvas._touchActionUnrolled = true;
+        activeCanvas._multiTapRolledBack = 0;
+      }
 
       const hadSelection = !!canvas._pdfSelection;
       clearCanvasSelection();
@@ -6846,6 +7075,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
       if (this.directPenTool === "shape") {
         if (hadSelection) flushActiveLayer();
+        strokeRedoSnapshot = this.directRedoStack.slice();
         this.pushPdfUndo(info.pdfFile.path, info.pageNumber, info.strokes, info.images, info.texts);
         shapeOrigin = pt;
         const cfg = this.getActivePenConfig();
@@ -6867,6 +7097,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
       if (this.directPenTool === "eraser") {
         if (hadSelection) flushActiveLayer();
+        strokeRedoSnapshot = this.directRedoStack.slice();
         this.pushPdfUndo(info.pdfFile.path, info.pageNumber, info.strokes, info.images, info.texts);
         erasedSomething = false;
         eraseNear(info, pt);
@@ -6874,6 +7105,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
 
       const cfg = this.getActivePenConfig();
+      strokeRedoSnapshot = this.directRedoStack.slice();
       this.pushPdfUndo(info.pdfFile.path, info.pageNumber, info.strokes, info.images, info.texts);
       activeStroke = {
         tool: cfg.tool,
@@ -7088,6 +7320,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       activePointerId = null;
       activePointerType = "";
       activeCanvas._isDrawing = false;
+      if (!activeCanvas._multiTouchActive) {
+        activeCanvas._touchActionUnrolled = false;
+      }
       cancelActiveRaf();
       sampler.reset();
       straightener.end();
@@ -7103,6 +7338,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         laserPts = null;
         textTapStart = null;
         dragMode = null;
+        erasedSomething = false;
+        strokeRedoSnapshot = null;
         flushActiveLayer();
         return;
       }
@@ -7112,12 +7349,14 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         dragLastPt = null;
         resizeStartBounds = null;
         resizeSnapshot = null;
+        strokeRedoSnapshot = null;
         this.scheduleSaveInk(info.pdfFile);
         return;
       }
 
       if (laserPts) {
         laserPts = null;
+        strokeRedoSnapshot = null;
         flushActiveLayer();
         return;
       }
@@ -7125,6 +7364,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       if (textTapStart) {
         const tapPt = textTapStart;
         textTapStart = null;
+        strokeRedoSnapshot = null;
         if (e.type !== "pointercancel") {
           new TextBoxModal(this.app, this, {
             onConfirm: ({ text, color, sizeNorm }) => {
@@ -7165,9 +7405,12 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         const dragPx = Math.hypot((endPt.x - origin.x) * w, (endPt.y - origin.y) * h);
         if (e.type === "pointercancel" || dragPx < 6) {
           if (this.directUndoStack.length > 0) this.directUndoStack.pop();
+          if (strokeRedoSnapshot !== null) this.directRedoStack = strokeRedoSnapshot;
+          strokeRedoSnapshot = null;
           flushActiveLayer();
           return;
         }
+        strokeRedoSnapshot = null;
         preview.points = buildShapeStrokePoints(this.shapeType || "rect", origin, endPt, {
           yKey: "y",
           scaleX: w,
@@ -7180,6 +7423,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
 
       if (lassoPts) {
+        strokeRedoSnapshot = null;
         const poly = lassoPts;
         lassoPts = null;
         const w = canvas._cssW || activeCanvas.clientWidth || 1;
@@ -7241,15 +7485,21 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         delete activeStroke._straightened;
         info.strokes.push(activeStroke);
         activeStroke = null;
+        strokeRedoSnapshot = null;
         this.renderPageInkCanvas(canvas, info.strokes);
         this.scheduleSaveInk(info.pdfFile);
       } else if (this.directPenTool === "eraser") {
         flushActiveLayer();
         if (erasedSomething) {
           this.scheduleSaveInk(info.pdfFile);
-        } else if (this.directUndoStack.length > 0) {
-          this.directUndoStack.pop();
+        } else {
+          if (this.directUndoStack.length > 0) this.directUndoStack.pop();
+          if (strokeRedoSnapshot !== null) this.directRedoStack = strokeRedoSnapshot;
         }
+        erasedSomething = false;
+        strokeRedoSnapshot = null;
+      } else {
+        strokeRedoSnapshot = null;
       }
     };
 
@@ -7724,6 +7974,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     let dragLastPt = null;
     let resizeStartBounds = null;
     let resizeSnapshot = null;
+    let strokeRedoSnapshot = null;
     let activeRafId = null;
 
     const cancelActiveRaf = () => {
@@ -7762,7 +8013,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     attachMultiTouchTapGestures(activeCanvas, this, {
       isPenDrawing: () =>
-        activePointerType === "pen" && !!(activeStroke || shapeOrigin || lassoPts || laserPts),
+        activePointerType === "pen" &&
+        (activePointerId !== null ||
+          !!(activeStroke || shapeOrigin || lassoPts || laserPts || eraserCursor || erasedSomething)),
       onUndo: () => this.undoMdInk(),
       onRedo: () => this.redoMdInk(),
     });
@@ -8051,32 +8304,86 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       (e) => {
         if (e.touches.length >= 2) {
           if (dragMode) {
+            const wasTouchDrag = activePointerType === "touch";
             dragMode = null;
             dragLastPt = null;
             resizeStartBounds = null;
             resizeSnapshot = null;
             activePointerId = null;
+            activePointerType = "";
             activeCanvas._isDrawing = false;
             sampler.reset();
+            if (wasTouchDrag) {
+              if (this.mdUndoStack.length > 0) {
+                const popped = this.mdUndoStack.pop();
+                const info = getMdInfo();
+                if (popped && info && info.mdFile.path === popped.mdPath) {
+                  info.data.strokes = popped.strokesSnapshot;
+                  info.data.images = popped.imagesSnapshot || [];
+                  if (canvas._mdSelection) {
+                    const nextB = computeBoundsPx(
+                      getMdInfo(),
+                      canvas._mdSelection.strokeIndices,
+                      canvas._mdSelection.imageIndices
+                    );
+                    if (nextB) canvas._mdSelection.boundsPx = nextB;
+                  }
+                  this.renderMdImages(canvas._imgCanvas, info.data.images);
+                  this.renderMdInkCanvas(canvas, info.data.strokes);
+                  positionMdBar();
+                }
+              }
+              if (strokeRedoSnapshot !== null) {
+                this.mdRedoStack = strokeRedoSnapshot;
+              }
+              activeCanvas._touchActionUnrolled = false;
+              activeCanvas._multiTapRolledBack = Date.now();
+            }
+            strokeRedoSnapshot = null;
           } else if (
             activePointerType === "touch" &&
             ((activeStroke && activeStroke.points.length <= 4) ||
               shapeOrigin ||
               lassoPts ||
-              laserPts)
+              laserPts ||
+              erasedSomething ||
+              eraserCursor)
           ) {
-            const hadUndo = !!(activeStroke || shapeOrigin);
+            const wasErased = erasedSomething;
+            const hadUndo = !!(activeStroke || shapeOrigin || erasedSomething || eraserCursor);
             straightener.end();
             activeStroke = null;
             shapeOrigin = null;
             shapePreview = null;
             lassoPts = null;
             laserPts = null;
+            erasedSomething = false;
+            eraserCursor = null;
             predictedPoints = null;
             activePointerId = null;
+            activePointerType = "";
             activeCanvas._isDrawing = false;
             sampler.reset();
-            if (hadUndo && this.mdUndoStack.length > 0) this.mdUndoStack.pop();
+            if (hadUndo) {
+              if (this.mdUndoStack.length > 0) {
+                const popped = this.mdUndoStack.pop();
+                if (wasErased && popped) {
+                  const info = getMdInfo();
+                  if (info && info.mdFile.path === popped.mdPath) {
+                    info.data.strokes = popped.strokesSnapshot;
+                    this.renderMdInkCanvas(canvas, popped.strokesSnapshot, {
+                      skipActiveSync: true,
+                    });
+                  }
+                }
+              }
+              if (strokeRedoSnapshot !== null) {
+                this.mdRedoStack = strokeRedoSnapshot;
+              }
+            }
+            strokeRedoSnapshot = null;
+            activeCanvas._touchActionUnrolled = false;
+            activeCanvas._multiTapRolledBack = Date.now();
             flushActiveLayer();
           }
         }
@@ -8086,25 +8393,20 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     activeCanvas.addEventListener("pointerdown", (e) => {
       if (!this.directWriteMode) return;
+      if (activePointerId !== null) return;
 
       const info = getMdInfo();
       if (!info) return;
 
-      const startSample = sampler.begin(e, activeCanvas);
-      const pt = mapSampleToMdPos(
-        startSample.rect,
-        startSample.clientX,
-        startSample.clientY,
-        startSample.p
-      );
-      const w = canvas._cssW || startSample.rect.width || 1;
-
       if (canvas._mdSelection?.boundsPx) {
+        const rect = activeCanvas.getBoundingClientRect();
+        const wHit = canvas._cssW || rect.width || 1;
+        const hitPt = mapSampleToMdPos(rect, e.clientX, e.clientY, 0.5);
         const b = canvas._mdSelection.boundsPx;
         const hit = hitTestSelectionBox(
           { x: b.minX, y: b.minY, w: b.maxX - b.minX, h: b.maxY - b.minY },
-          pt.x * w,
-          pt.yPx
+          hitPt.x * wHit,
+          hitPt.yPx
         );
         if (hit) {
           this.closeDockPopover();
@@ -8113,18 +8415,31 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           try {
             activeCanvas.setPointerCapture(e.pointerId);
           } catch (_) {}
+          const startSample = sampler.begin(e, activeCanvas);
+          const pt = mapSampleToMdPos(
+            startSample.rect,
+            startSample.clientX,
+            startSample.clientY,
+            startSample.p
+          );
           activePointerId = e.pointerId;
           activePointerType = e.pointerType || "";
           activeCanvas._isDrawing = true;
+          if (activePointerType === "touch") {
+            activeCanvas._touchActionUnrolled = true;
+            activeCanvas._multiTapRolledBack = 0;
+          }
 
           if (hit === "move") {
             dragMode = "move";
             dragLastPt = pt;
+            strokeRedoSnapshot = this.mdRedoStack.slice();
             this.pushMdUndo(info.mdFile.path, info.strokes, info.images);
             return;
           }
           dragMode = hit;
           resizeStartBounds = { ...b };
+          strokeRedoSnapshot = this.mdRedoStack.slice();
           this.pushMdUndo(info.mdFile.path, info.strokes, info.images);
           resizeSnapshot = { strokes: new Map(), images: new Map() };
           canvas._mdSelection.strokeIndices.forEach((idx) => {
@@ -8145,13 +8460,11 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
 
       if (!this.shouldAcceptInkPointer(e)) {
-        sampler.reset();
         return;
       }
 
       if (this.directPenTool === "text") {
         new Notice("テキストボックスはPDF・手書きノートのみ対応しています。");
-        sampler.reset();
         return;
       }
 
@@ -8162,9 +8475,22 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         activeCanvas.setPointerCapture(e.pointerId);
       } catch (_) {}
 
+      const startSample = sampler.begin(e, activeCanvas);
+      const pt = mapSampleToMdPos(
+        startSample.rect,
+        startSample.clientX,
+        startSample.clientY,
+        startSample.p
+      );
+      const w = canvas._cssW || startSample.rect.width || 1;
+
       activePointerId = e.pointerId;
       activePointerType = e.pointerType || "";
       activeCanvas._isDrawing = true;
+      if (activePointerType === "touch") {
+        activeCanvas._touchActionUnrolled = true;
+        activeCanvas._multiTapRolledBack = 0;
+      }
 
       const hadSelection = !!canvas._mdSelection;
       clearMdSelection();
@@ -8184,6 +8510,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
       if (this.directPenTool === "shape") {
         if (hadSelection) flushActiveLayer();
+        strokeRedoSnapshot = this.mdRedoStack.slice();
         this.pushMdUndo(info.mdFile.path, info.strokes, info.images);
         shapeOrigin = pt;
         const cfg = this.getActivePenConfig();
@@ -8205,6 +8532,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
       if (this.directPenTool === "eraser") {
         if (hadSelection) flushActiveLayer();
+        strokeRedoSnapshot = this.mdRedoStack.slice();
         this.pushMdUndo(info.mdFile.path, info.strokes, info.images);
         erasedSomething = false;
         eraseNear(info, pt);
@@ -8212,6 +8540,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
 
       const cfg = this.getActivePenConfig();
+      strokeRedoSnapshot = this.mdRedoStack.slice();
       this.pushMdUndo(info.mdFile.path, info.strokes, info.images);
       activeStroke = {
         tool: cfg.tool,
@@ -8411,6 +8740,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       activePointerId = null;
       activePointerType = "";
       activeCanvas._isDrawing = false;
+      if (!activeCanvas._multiTouchActive) {
+        activeCanvas._touchActionUnrolled = false;
+      }
       cancelActiveRaf();
       sampler.reset();
       straightener.end();
@@ -8425,6 +8757,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         lassoPts = null;
         laserPts = null;
         dragMode = null;
+        erasedSomething = false;
+        strokeRedoSnapshot = null;
         flushActiveLayer();
         return;
       }
@@ -8434,12 +8768,14 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         dragLastPt = null;
         resizeStartBounds = null;
         resizeSnapshot = null;
+        strokeRedoSnapshot = null;
         this.scheduleSaveMdInk(info.mdFile);
         return;
       }
 
       if (laserPts) {
         laserPts = null;
+        strokeRedoSnapshot = null;
         flushActiveLayer();
         return;
       }
@@ -8455,9 +8791,12 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         const dragPx = Math.hypot((endPt.x - origin.x) * w, endPt.yPx - origin.yPx);
         if (e.type === "pointercancel" || dragPx < 6) {
           if (this.mdUndoStack.length > 0) this.mdUndoStack.pop();
+          if (strokeRedoSnapshot !== null) this.mdRedoStack = strokeRedoSnapshot;
+          strokeRedoSnapshot = null;
           flushActiveLayer();
           return;
         }
+        strokeRedoSnapshot = null;
         preview.points = buildShapeStrokePoints(this.shapeType || "rect", origin, endPt, {
           yKey: "yPx",
           scaleX: w,
@@ -8470,6 +8809,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
 
       if (lassoPts) {
+        strokeRedoSnapshot = null;
         const w = canvas._cssW || activeCanvas.clientWidth || 1;
         const polyPx = lassoPts.map((p) => ({ x: p.x * w, y: p.yPx }));
         let spanPx = 0;
@@ -8528,15 +8868,21 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         delete activeStroke._straightened;
         info.strokes.push(activeStroke);
         activeStroke = null;
+        strokeRedoSnapshot = null;
         this.renderMdInkCanvas(canvas, info.strokes);
         this.scheduleSaveMdInk(info.mdFile);
       } else if (this.directPenTool === "eraser") {
         flushActiveLayer();
         if (erasedSomething) {
           this.scheduleSaveMdInk(info.mdFile);
-        } else if (this.mdUndoStack.length > 0) {
-          this.mdUndoStack.pop();
+        } else {
+          if (this.mdUndoStack.length > 0) this.mdUndoStack.pop();
+          if (strokeRedoSnapshot !== null) this.mdRedoStack = strokeRedoSnapshot;
         }
+        erasedSomething = false;
+        strokeRedoSnapshot = null;
+      } else {
+        strokeRedoSnapshot = null;
       }
     };
 
@@ -8628,12 +8974,51 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
   }
 
+  clearDirectInkSelections(kind = null) {
+    const clearCanvasList = (canvases, prop, renderActive) => {
+      for (const c of canvases) {
+        c[prop] = null;
+        if (c._selBarEl) {
+          c._selBarEl.remove();
+          c._selBarEl = null;
+        }
+        if (c._activeCanvas) {
+          renderActive(c._activeCanvas);
+        }
+      }
+    };
+    if (!kind || kind === "pdf") {
+      const pdfRoot = this.getActivePdfRoot() || document;
+      if (typeof pdfRoot?.querySelectorAll === "function") {
+        clearCanvasList(
+          pdfRoot.querySelectorAll("canvas.pdf-direct-ink-canvas"),
+          "_pdfSelection",
+          (ac) => this.renderPageActiveCanvas(ac)
+        );
+      }
+    }
+    if (!kind || kind === "md") {
+      const mdRoot =
+        document.querySelector(".workspace-leaf.mod-active") ||
+        this.findActiveMdHost() ||
+        document;
+      if (typeof mdRoot?.querySelectorAll === "function") {
+        clearCanvasList(
+          mdRoot.querySelectorAll("canvas.md-direct-ink-canvas"),
+          "_mdSelection",
+          (ac) => this.renderMdActiveCanvas(ac)
+        );
+      }
+    }
+  }
+
   undoMdInk() {
     const mdFile = this.getActiveMdFile();
     if (!mdFile) return;
 
     for (let i = this.mdUndoStack.length - 1; i >= 0; i--) {
       if (this.mdUndoStack[i].mdPath === mdFile.path) {
+        this.clearDirectInkSelections("md");
         const entry = this.mdUndoStack.splice(i, 1)[0];
         const data = this.mdInkCache.get(mdFile.path);
         if (data) {
@@ -8661,6 +9046,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     if (!mdFile) return;
     for (let i = this.mdRedoStack.length - 1; i >= 0; i--) {
       if (this.mdRedoStack[i].mdPath === mdFile.path) {
+        this.clearDirectInkSelections("md");
         const entry = this.mdRedoStack.splice(i, 1)[0];
         const data = this.mdInkCache.get(mdFile.path);
         if (data) {
@@ -8694,6 +9080,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     if (!window.confirm(`「${mdFile.basename}」のノート手書き・画像をすべて消去しますか？`)) {
       return;
     }
+    this.clearDirectInkSelections("md");
     data.strokes = [];
     data.images = [];
     this.scheduleSaveMdInk(mdFile);
@@ -8717,6 +9104,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     for (let i = this.directUndoStack.length - 1; i >= 0; i--) {
       if (this.directUndoStack[i].pdfPath === pdfFile.path) {
+        this.clearDirectInkSelections("pdf");
         const entry = this.directUndoStack.splice(i, 1)[0];
         const data = this.inkCache.get(pdfFile.path);
         if (data) {
@@ -8762,6 +9150,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     for (let i = this.directRedoStack.length - 1; i >= 0; i--) {
       if (this.directRedoStack[i].pdfPath === pdfFile.path) {
+        this.clearDirectInkSelections("pdf");
         const entry = this.directRedoStack.splice(i, 1)[0];
         const data = this.inkCache.get(pdfFile.path);
         if (data) {
@@ -8819,6 +9208,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     if (!window.confirm(`「${pdfFile.basename}」の直接書き込み・画像をすべて消去しますか？`)) {
       return;
     }
+    this.clearDirectInkSelections("pdf");
     data.pages = {};
     data.pageImages = {};
     data.texts = {};
@@ -9035,8 +9425,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       );
       try {
         await navigator.clipboard.writeText(result);
+        new Notice("文字起こし結果をクリップボードにコピーしました");
       } catch (_) {}
-      new Notice("文字起こし結果をクリップボードにコピーしました");
       new TranscribeResultModal(this.app, result).open();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -9663,7 +10053,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     const fingerPanLabel = toolbar.createEl("label", { cls: "pdf-sketch-pen-only" });
     const fingerPanCheck = fingerPanLabel.createEl("input", { type: "checkbox" });
     fingerPanCheck.checked = true;
-    fingerPanLabel.appendText(" 指で移動 / Pencil描画");
+    fingerPanLabel.appendText(" 指で移動 / スタイラス描画");
 
     const taperLabel = toolbar.createEl("label", { cls: "pdf-sketch-pen-only" });
     const taperCheck = taperLabel.createEl("input", { type: "checkbox" });
@@ -9946,7 +10336,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
 
       const isPanGesture =
-        toolMode === "pan" || (fingerPanCheck.checked && e.pointerType === "touch");
+        toolMode === "pan" || (fingerPanCheck.checked && !this.shouldAcceptInkPointer(e));
 
       if (isPanGesture) {
         panPointerId = e.pointerId;
@@ -10867,7 +11257,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   }
 
   async loadSettings() {
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    const rawData = await this.loadData();
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, rawData);
+    this.settings.inputMode = this.resolveInitialInputMode(rawData);
     if (!this.settings.uploadedPdfCache || typeof this.settings.uploadedPdfCache !== "object") {
       this.settings.uploadedPdfCache = {};
     }
