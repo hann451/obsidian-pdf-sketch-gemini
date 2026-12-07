@@ -65,7 +65,16 @@ const DEFAULT_SETTINGS = {
   tapeColor: "#ffd66e",
   dynamicStrokeFeel: true,
   includeFullPdfByDefault: true,
+  dockPosition: "right",
   uploadedPdfCache: {},
+};
+
+const DOCK_POSITIONS = ["right", "bottom", "left", "top"];
+const DOCK_POSITION_LABELS = {
+  right: "右",
+  bottom: "下",
+  left: "左",
+  top: "上",
 };
 
 const SVG_FALLBACKS = {
@@ -94,6 +103,7 @@ const SVG_FALLBACKS = {
   "trash-2": '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
   layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
   "refresh-cw": '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  move: '<polyline points="5 9 2 12 5 15"/><polyline points="9 5 12 2 15 5"/><polyline points="15 19 12 22 9 19"/><polyline points="19 9 22 12 19 15"/><line x1="2" x2="22" y1="12" y2="12"/><line x1="12" x2="12" y1="2" y2="22"/>',
   x: '<line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/>',
 };
 
@@ -4293,6 +4303,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     // GoodNotes風 ツール状態
     this.dockEl = null;
+    this.dockPosBtn = null;
     this.dockCollapsed = false;
     this.openPopover = null; // null | "pen" | "highlighter" | "eraser" | "lasso" | "shape"
     this.directWriteMode = false;
@@ -4423,6 +4434,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       this.dockEl.remove();
       this.dockEl = null;
     }
+    this.dockPosBtn = null;
   }
 
   cleanupUI() {
@@ -4787,6 +4799,38 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     return null;
   }
 
+  normalizeDockPosition(pos) {
+    return DOCK_POSITIONS.includes(pos) ? pos : "right";
+  }
+
+  getDockPosition() {
+    return this.normalizeDockPosition(this.settings?.dockPosition);
+  }
+
+  applyDockPosition() {
+    if (!this.dockEl) return;
+    const pos = this.getDockPosition();
+    for (const p of DOCK_POSITIONS) {
+      this.dockEl.toggleClass(`is-pos-${p}`, p === pos);
+    }
+    if (this.dockPosBtn) {
+      const label = DOCK_POSITION_LABELS[pos] || "右";
+      this.dockPosBtn.setAttribute(
+        "title",
+        `ドックの位置を切り替え (現在: ${label})`
+      );
+    }
+  }
+
+  async cycleDockPosition() {
+    const cur = this.getDockPosition();
+    const idx = DOCK_POSITIONS.indexOf(cur);
+    const next = DOCK_POSITIONS[(idx + 1) % DOCK_POSITIONS.length];
+    this.settings.dockPosition = next;
+    this.applyDockPosition();
+    await this.saveSettings();
+  }
+
   closeDockPopover() {
     if (this.openPopover !== null) {
       this.openPopover = null;
@@ -4796,9 +4840,11 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
   createRightDock() {
     if (this.dockEl) this.dockEl.remove();
+    this.dockPosBtn = null;
 
     const dock = document.body.createDiv({ cls: "pdf-sketch-dock" });
     this.dockEl = dock;
+    dock.toggleClass("is-collapsed", this.dockCollapsed);
 
     const popoverEl = dock.createDiv({ cls: "pdf-sketch-dock-subbar" });
     this.penSubBarEl = popoverEl;
@@ -4809,7 +4855,11 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       cls: "pdf-sketch-dock-btn pdf-sketch-dock-collapse",
       attr: { title: "ツールバーを折りたたむ" },
     });
-    setIconWithFallback(collapseBtn, "chevron-right", 14);
+    setIconWithFallback(
+      collapseBtn,
+      this.dockCollapsed ? "chevron-left" : "chevron-right",
+      14
+    );
     collapseBtn.onclick = () => {
       this.dockCollapsed = !this.dockCollapsed;
       if (this.dockCollapsed) this.openPopover = null;
@@ -4820,6 +4870,16 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         14
       );
       this.renderDockPopover();
+    };
+
+    const posBtn = mainBar.createEl("button", {
+      cls: "pdf-sketch-dock-btn pdf-sketch-dock-pos-btn",
+      attr: { title: "ドックの位置を切り替え (現在: 右)" },
+    });
+    this.dockPosBtn = posBtn;
+    setIconWithFallback(posBtn, "move", 14);
+    posBtn.onclick = async () => {
+      await this.cycleDockPosition();
     };
 
     const makeMainBtn = (icon, label, title, onClick) => {
@@ -5125,6 +5185,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
     );
 
+    this.applyDockPosition();
     this.refreshDockUI();
   }
 
@@ -11795,6 +11856,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     if (!this.settings.tapeColor) {
       this.settings.tapeColor = "#ffd66e";
     }
+    this.settings.dockPosition = this.normalizeDockPosition(this.settings.dockPosition);
   }
 
   async saveSettings() {
@@ -12329,6 +12391,22 @@ class PdfSketchSettingTab extends PluginSettingTab {
           await this.plugin.saveSettings();
           this.plugin.updateAllInkCanvasInteractivity();
           this.plugin.refreshDockUI();
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("ドックの位置")
+      .setDesc("ツールバー（ドック）を画面の上下左右どこに配置するかを選択します")
+      .addDropdown((dd) => {
+        dd.addOption("right", "右");
+        dd.addOption("left", "左");
+        dd.addOption("top", "上");
+        dd.addOption("bottom", "下");
+        dd.setValue(this.plugin.getDockPosition());
+        dd.onChange(async (value) => {
+          this.plugin.settings.dockPosition = this.plugin.normalizeDockPosition(value);
+          this.plugin.applyDockPosition();
+          await this.plugin.saveSettings();
         });
       });
 

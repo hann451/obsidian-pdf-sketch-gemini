@@ -1,13 +1,15 @@
-/* ===== 右側フローティング・ショートカットドック（GoodNotes風） ===== */
+/* ===== フローティング・ショートカットドック（GoodNotes風・上下左右配置対応） ===== */
 .pdf-sketch-dock {
   position: fixed;
-  right: 10px;
+  right: calc(10px + env(safe-area-inset-right, 0px));
   top: 50%;
   transform: translateY(-50%);
   z-index: 9000;
   display: flex;
+  flex-direction: row;
   align-items: center;
   gap: 8px;
+  pointer-events: none;
 }
 
 .pdf-sketch-dock-main,
@@ -19,6 +21,7 @@
   border-radius: 16px;
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.26);
   box-sizing: border-box;
+  pointer-events: auto;
 }
 
 .pdf-sketch-dock-main {
@@ -27,12 +30,15 @@
   width: 58px;
   max-height: 92vh;
   overflow-y: auto;
+  overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
+  flex-shrink: 0;
 }
 
 .pdf-sketch-dock-subbar {
   display: none;
   width: 268px;
+  max-width: calc(100vw - 86px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
   padding: 12px;
   gap: 8px;
   max-height: 86vh;
@@ -125,10 +131,123 @@
   cursor: pointer;
 }
 
-.pdf-sketch-dock-collapse {
+.pdf-sketch-dock-collapse,
+.pdf-sketch-dock-pos-btn {
   min-height: 26px;
   height: 26px;
   color: var(--text-muted);
+}
+
+.pdf-sketch-dock-collapse svg {
+  transition: transform 0.15s ease;
+}
+
+.pdf-sketch-dock.is-pos-right .pdf-sketch-dock-collapse svg {
+  transform: rotate(0deg);
+}
+
+.pdf-sketch-dock.is-pos-left .pdf-sketch-dock-collapse svg {
+  transform: rotate(180deg);
+}
+
+.pdf-sketch-dock.is-pos-top .pdf-sketch-dock-collapse svg {
+  transform: rotate(-90deg);
+}
+
+.pdf-sketch-dock.is-pos-bottom .pdf-sketch-dock-collapse svg {
+  transform: rotate(90deg);
+}
+
+/* ===== ドック配置バリエーション (right / left / top / bottom) ===== */
+.pdf-sketch-dock.is-pos-right {
+  right: calc(10px + env(safe-area-inset-right, 0px));
+  left: auto;
+  top: 50%;
+  bottom: auto;
+  transform: translateY(-50%);
+  flex-direction: row;
+  max-width: none;
+}
+
+.pdf-sketch-dock.is-pos-left {
+  left: calc(10px + env(safe-area-inset-left, 0px));
+  right: auto;
+  top: 50%;
+  bottom: auto;
+  transform: translateY(-50%);
+  flex-direction: row-reverse;
+  max-width: none;
+}
+
+.pdf-sketch-dock.is-pos-top {
+  top: calc(54px + env(safe-area-inset-top, 0px));
+  bottom: auto;
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  flex-direction: column-reverse;
+  max-width: 94vw;
+}
+
+.pdf-sketch-dock.is-pos-bottom {
+  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  top: auto;
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  flex-direction: column;
+  max-width: 94vw;
+}
+
+.pdf-sketch-dock.is-pos-top .pdf-sketch-dock-main,
+.pdf-sketch-dock.is-pos-bottom .pdf-sketch-dock-main {
+  flex-direction: row;
+  align-items: center;
+  width: auto;
+  max-width: 94vw;
+  max-height: none;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+.pdf-sketch-dock.is-pos-top .pdf-sketch-dock-btn,
+.pdf-sketch-dock.is-pos-bottom .pdf-sketch-dock-btn {
+  min-height: 40px;
+}
+
+.pdf-sketch-dock.is-pos-top .pdf-sketch-dock-collapse,
+.pdf-sketch-dock.is-pos-top .pdf-sketch-dock-pos-btn,
+.pdf-sketch-dock.is-pos-bottom .pdf-sketch-dock-collapse,
+.pdf-sketch-dock.is-pos-bottom .pdf-sketch-dock-pos-btn {
+  width: 28px;
+  min-height: 36px;
+  height: 36px;
+}
+
+.pdf-sketch-dock.is-pos-top .pdf-sketch-quick-colors,
+.pdf-sketch-dock.is-pos-bottom .pdf-sketch-quick-colors {
+  padding: 0 3px;
+}
+
+.pdf-sketch-dock.is-pos-top .pdf-sketch-dock-undoredo,
+.pdf-sketch-dock.is-pos-bottom .pdf-sketch-dock-undoredo {
+  grid-template-columns: repeat(2, 28px);
+  gap: 4px;
+}
+
+.pdf-sketch-dock.is-pos-top .pdf-sketch-dock-mini-btn,
+.pdf-sketch-dock.is-pos-bottom .pdf-sketch-dock-mini-btn {
+  width: 28px;
+  height: 32px;
+}
+
+.pdf-sketch-dock.is-pos-top .pdf-sketch-dock-subbar,
+.pdf-sketch-dock.is-pos-bottom .pdf-sketch-dock-subbar {
+  width: 268px;
+  max-width: 94vw;
+  max-height: calc(100vh - 148px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  max-height: calc(100dvh - 148px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
 }
 
 .pdf-sketch-dock-btn.is-dimmed {
