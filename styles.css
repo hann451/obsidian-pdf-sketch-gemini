@@ -1,4 +1,8 @@
 /* ===== フローティング・ショートカットドック（GoodNotes風・上下左右配置対応） ===== */
+:root {
+  --pdf-sketch-dock-top-offset: 104px;
+}
+
 .pdf-sketch-dock {
   position: fixed;
   right: calc(10px + env(safe-area-inset-right, 0px));
@@ -180,12 +184,13 @@
 }
 
 .pdf-sketch-dock.is-pos-top {
-  top: calc(54px + env(safe-area-inset-top, 0px));
+  top: calc(var(--pdf-sketch-dock-top-offset, 104px) + env(safe-area-inset-top, 0px));
   bottom: auto;
   left: 50%;
   right: auto;
   transform: translateX(-50%);
   flex-direction: column-reverse;
+  width: fit-content;
   max-width: 94vw;
 }
 
@@ -211,9 +216,20 @@
   scrollbar-width: thin;
 }
 
+.pdf-sketch-dock.is-pos-top .pdf-sketch-dock-main {
+  width: fit-content;
+}
+
+.pdf-sketch-dock.is-pos-top .pdf-sketch-dock-main-label,
+.pdf-sketch-dock.is-pos-bottom .pdf-sketch-dock-main-label {
+  display: none;
+}
+
 .pdf-sketch-dock.is-pos-top .pdf-sketch-dock-btn,
 .pdf-sketch-dock.is-pos-bottom .pdf-sketch-dock-btn {
-  min-height: 40px;
+  width: 36px;
+  min-height: 34px;
+  height: 34px;
 }
 
 .pdf-sketch-dock.is-pos-top .pdf-sketch-dock-collapse,
@@ -221,8 +237,8 @@
 .pdf-sketch-dock.is-pos-bottom .pdf-sketch-dock-collapse,
 .pdf-sketch-dock.is-pos-bottom .pdf-sketch-dock-pos-btn {
   width: 28px;
-  min-height: 36px;
-  height: 36px;
+  min-height: 34px;
+  height: 34px;
 }
 
 .pdf-sketch-dock.is-pos-top .pdf-sketch-quick-colors,

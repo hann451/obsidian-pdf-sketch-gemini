@@ -65,7 +65,7 @@ const DEFAULT_SETTINGS = {
   tapeColor: "#ffd66e",
   dynamicStrokeFeel: true,
   includeFullPdfByDefault: true,
-  dockPosition: "right",
+  dockPosition: "top",
   uploadedPdfCache: {},
 };
 
@@ -4800,7 +4800,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   }
 
   normalizeDockPosition(pos) {
-    return DOCK_POSITIONS.includes(pos) ? pos : "right";
+    return DOCK_POSITIONS.includes(pos) ? pos : "top";
   }
 
   getDockPosition() {
@@ -4814,7 +4814,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       this.dockEl.toggleClass(`is-pos-${p}`, p === pos);
     }
     if (this.dockPosBtn) {
-      const label = DOCK_POSITION_LABELS[pos] || "右";
+      const label = DOCK_POSITION_LABELS[pos] || "上";
       this.dockPosBtn.setAttribute(
         "title",
         `ドックの位置を切り替え (現在: ${label})`
@@ -4868,7 +4868,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     const posBtn = mainBar.createEl("button", {
       cls: "pdf-sketch-dock-btn pdf-sketch-dock-pos-btn",
-      attr: { title: "ドックの位置を切り替え (現在: 右)" },
+      attr: { title: "ドックの位置を切り替え (現在: 上)" },
     });
     this.dockPosBtn = posBtn;
     setIconWithFallback(posBtn, "move", 14);
