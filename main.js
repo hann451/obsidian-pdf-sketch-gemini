@@ -4305,7 +4305,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this.dockEl = null;
     this.dockPosBtn = null;
     this.dockCollapsed = false;
-    this.openPopover = null; // null | "pen" | "highlighter" | "eraser" | "lasso" | "shape"
+    this.openPopover = null; // null | "pen" | "highlighter" | "eraser" | "lasso" | "shape" | "dockpos"
     this.directWriteMode = false;
     this.directPenTool = "pen"; // "pen" | "eraser" | "lasso" | "shape" | "text" | "laser"
     this.directPenStyle = "ballpen"; // "ballpen" | "fountain" | "highlighter" | "dashed" | "tape"
@@ -4820,15 +4820,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         `ドックの位置を切り替え (現在: ${label})`
       );
     }
-  }
-
-  async cycleDockPosition() {
-    const cur = this.getDockPosition();
-    const idx = DOCK_POSITIONS.indexOf(cur);
-    const next = DOCK_POSITIONS[(idx + 1) % DOCK_POSITIONS.length];
-    this.settings.dockPosition = next;
-    this.applyDockPosition();
-    await this.saveSettings();
+    if (this.openPopover === "dockpos") {
+      this.renderDockPopover();
+    }
   }
 
   closeDockPopover() {
@@ -4878,8 +4872,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     });
     this.dockPosBtn = posBtn;
     setIconWithFallback(posBtn, "move", 14);
-    posBtn.onclick = async () => {
-      await this.cycleDockPosition();
+    posBtn.onclick = () => {
+      this.openPopover = this.openPopover === "dockpos" ? null : "dockpos";
+      this.renderDockPopover();
     };
 
     const makeMainBtn = (icon, label, title, onClick) => {
@@ -4900,7 +4895,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       "編集",
       "ペン編集モード / 閲覧モード切替",
       () => {
-        this.openPopover = null;
+        this.closeDockPopover();
         this.toggleDirectWriteMode();
       }
     );
@@ -5222,11 +5217,13 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     if (!pop) return;
     pop.empty();
 
-    if (!this.openPopover || !this.getActiveTargetKind()) {
+    if (!this.openPopover || (this.openPopover !== "dockpos" && !this.getActiveTargetKind())) {
       pop.removeClass("is-open");
+      this.dockPosBtn?.toggleClass("is-active", false);
       return;
     }
     pop.addClass("is-open");
+    this.dockPosBtn?.toggleClass("is-active", this.openPopover === "dockpos");
 
     const header = pop.createDiv({ cls: "pdf-sketch-popover-header" });
     const titleMap = {
@@ -5235,6 +5232,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       eraser: "消しゴム設定",
       lasso: "投げ縄ツール",
       shape: "図形ツール",
+      dockpos: "ドックの位置",
     };
     header.createSpan({ text: titleMap[this.openPopover] || "ツール設定" });
     const closeBtn = header.createEl("button", { cls: "pdf-sketch-popover-close" });
@@ -5665,6 +5663,27 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       pop.createDiv({
         cls: "pdf-sketch-dock-section-title",
         text: "色と太さはペンの現在設定を使用します",
+      });
+    } else if (this.openPopover === "dockpos") {
+      const curPos = this.getDockPosition();
+      const posGrid = pop.createDiv({
+        cls: "pdf-sketch-eraser-modes pdf-sketch-dock-pos-grid",
+      });
+      DOCK_POSITIONS.forEach((pos) => {
+        const label = DOCK_POSITION_LABELS[pos] || pos;
+        const b = posGrid.createEl("button", {
+          text: label,
+          cls: `pdf-sketch-eraser-mode-btn pdf-sketch-dock-pos-option${
+            curPos === pos ? " is-active" : ""
+          }`,
+          attr: { "data-dock-pos": pos },
+        });
+        b.onclick = async () => {
+          this.settings.dockPosition = pos;
+          this.closeDockPopover();
+          this.applyDockPosition();
+          await this.saveSettings();
+        };
       });
     }
   }

@@ -190,7 +190,7 @@
 }
 
 .pdf-sketch-dock.is-pos-bottom {
-  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
   top: auto;
   left: 50%;
   right: auto;
@@ -247,7 +247,9 @@
   width: 268px;
   max-width: 94vw;
   max-height: calc(100vh - 148px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  max-height: min(calc(100vh - 148px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)), 42vh);
   max-height: calc(100dvh - 148px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  max-height: min(calc(100dvh - 148px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)), 42dvh);
 }
 
 .pdf-sketch-dock-btn.is-dimmed {
