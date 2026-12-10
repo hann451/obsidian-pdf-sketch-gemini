@@ -66,6 +66,9 @@ const DEFAULT_SETTINGS = {
   dynamicStrokeFeel: true,
   includeFullPdfByDefault: true,
   dockPosition: "top",
+  // v0.7.5 T4: 辺ごとに「畳んだ時の寄せ先」を反対端へ切り替える (false=既定端 / true=反対端)
+  dockCollapseOpposite: { right: false, left: false, top: false, bottom: false },
+  dockCollapseNoticeShown: false,
   uploadedPdfCache: {},
 };
 
@@ -76,6 +79,20 @@ const DOCK_POSITION_LABELS = {
   left: "左",
   top: "上",
 };
+
+// v0.7.5 T3: 自プラグインのモーダル目印クラス（ドック自動非表示の除外判定に使う）
+const OWN_MODAL_CLASS = "pdf-sketch-own-modal";
+function markOwnModalClass(Cls) {
+  const origOpen = Cls.prototype.open;
+  Cls.prototype.open = function (...args) {
+    try {
+      if (this.containerEl && this.containerEl.classList) {
+        this.containerEl.classList.add(OWN_MODAL_CLASS);
+      }
+    } catch (_) {}
+    return origOpen.apply(this, args);
+  };
+}
 
 const SVG_FALLBACKS = {
   "chevron-right": '<polyline points="9 18 15 12 9 6"/>',
@@ -105,6 +122,7 @@ const SVG_FALLBACKS = {
   "refresh-cw": '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
   move: '<polyline points="5 9 2 12 5 15"/><polyline points="9 5 12 2 15 5"/><polyline points="15 19 12 22 9 19"/><polyline points="19 9 22 12 19 15"/><line x1="2" x2="22" y1="12" y2="12"/><line x1="12" x2="12" y1="2" y2="22"/>',
   x: '<line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/>',
+  hand: '<path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"/><path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"/><path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>',
 };
 
 function setIconWithFallback(el, iconName, size = 16) {
@@ -1199,6 +1217,8 @@ function isStylusLikePointer(e) {
 function attachStylusScrollGuard(canvas, plugin) {
   const handler = (e) => {
     if (!plugin.directWriteMode) return;
+    // v0.7.5 T1: スクロールモードではネイティブスクロールを妨げない（preventDefault しない）
+    if (plugin.inkScrollMode) return;
     const mode = typeof plugin.getInputMode === "function" ? plugin.getInputMode() : (plugin.directPencilOnly ? "pencil" : "smart");
     if (mode !== "pencil") {
       e.preventDefault();
@@ -1741,6 +1761,7 @@ class GoodNotesNotebookView extends TextFileView {
     this.buildAndRender();
 
     this.plugin.directWriteMode = true;
+    this.plugin.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
     this.plugin.refreshDockUI();
     this.updateAllCanvasInteractivity();
   }
@@ -2917,6 +2938,7 @@ class GoodNotesNotebookView extends TextFileView {
     pageDef.images.push(newImg);
 
     this.plugin.directWriteMode = true;
+    this.plugin.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
     this.plugin.directPenTool = "lasso";
     this.plugin.closeDockPopover();
     this.plugin.refreshDockUI();
@@ -2929,15 +2951,12 @@ class GoodNotesNotebookView extends TextFileView {
   }
 
   applyInteractivityToCanvas(canvas) {
-    if (!this.plugin.directWriteMode) {
-      canvas.style.pointerEvents = "none";
-      canvas.style.touchAction = "auto";
-      canvas.removeClass("is-writing");
-    } else {
-      canvas.style.pointerEvents = "auto";
-      canvas.style.touchAction = "none";
-      canvas.addClass("is-writing");
-    }
+    // v0.7.5 T1: 決定関数 getCanvasInteractivity に集約（スクロールモードは touch-action: none を付けない）
+    const want = this.plugin.getCanvasInteractivity();
+    canvas.style.pointerEvents = want.pointerEvents;
+    canvas.style.touchAction = want.touchAction;
+    if (want.writing) canvas.addClass("is-writing");
+    else canvas.removeClass("is-writing");
   }
 
   updateAllCanvasInteractivity() {
@@ -3240,12 +3259,19 @@ class GoodNotesNotebookView extends TextFileView {
         }
       }
 
-      if (!this.plugin.shouldAcceptInkPointer(e)) {
+      if (e.isPrimary === false && activePointerId !== null) {
+        this.plugin.noteInkDiagDown(e, "手書きノート", false, "描画中の2本目の接触を破棄");
         return;
       }
+      if (!this.plugin.shouldAcceptInkPointer(e)) {
+        this.plugin.noteInkDiagDown(e, "手書きノート", false, this.plugin.describeInkGateReject(e));
+        return;
+      }
+      this.plugin.noteInkDiagDown(e, "手書きノート", true, "受理");
 
       this.plugin.closeDockPopover();
-      e.preventDefault();
+      // v0.7.5 T2: テキストツールのタップでは preventDefault を呼ばない（iOS のキーボード起動を妨げない）
+      if (this.plugin.directPenTool !== "text") e.preventDefault();
       e.stopPropagation();
       try {
         canvas.setPointerCapture(e.pointerId);
@@ -3677,6 +3703,7 @@ class GoodNotesNotebookView extends TextFileView {
       if (activeStroke) {
         delete activeStroke._straightened;
         entry.pageDef.strokes.push(activeStroke);
+        this.plugin.noteInkDiagSaved(entry.pageDef.strokes.length, activeStroke);
         activeStroke = null;
         strokeRedoSnapshot = null;
         this.renderPageInk(entry);
@@ -4307,6 +4334,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this.dockCollapsed = false;
     this.openPopover = null; // null | "pen" | "highlighter" | "eraser" | "lasso" | "shape" | "dockpos"
     this.directWriteMode = false;
+    this.inkScrollMode = false; // v0.7.5 T1: false=描画 / true=スクロール（セッション内のみ・永続化しない）
+    this.lastInkDiag = null; // v0.7.5 T2: 直近1ストロークの診断
+    this.lastUiAction = null; // v0.7.5 T2: 最後に操作したドックUI要素
     this.directPenTool = "pen"; // "pen" | "eraser" | "lasso" | "shape" | "text" | "laser"
     this.directPenStyle = "ballpen"; // "ballpen" | "fountain" | "highlighter" | "dashed" | "tape"
     this.lastNonHighlighterStyle = "ballpen";
@@ -4388,6 +4418,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     this.addSettingTab(new PdfSketchSettingTab(this.app, this));
     this.createRightDock();
+    this.setupDockOverlayWatcher();
 
     this.registerEvent(
       this.app.workspace.on("active-leaf-change", () => this.onWorkspaceChanged())
@@ -4406,6 +4437,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   }
 
   onunload() {
+    this.teardownDockOverlayWatcher();
     this.cleanupUI();
     this.disconnectPageObserver({ flush: false });
     this.clearPdfZoomSettleTimer({ flush: false });
@@ -4435,6 +4467,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       this.dockEl = null;
     }
     this.dockPosBtn = null;
+    this.dockCollapseBtn = null;
   }
 
   cleanupUI() {
@@ -4486,6 +4519,84 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     return isStylusLikePointer(e);
   }
 
+  // ---- v0.7.5 T1: 描画 / スクロール 明示モード ----
+  toggleInkScrollMode() {
+    if (!this.getActiveTargetKind()) {
+      new Notice("先にPDF・手書きノート・Markdownノートを開いてください。");
+      return;
+    }
+    if (!this.directWriteMode) {
+      new Notice("編集モード中に使えます。先に「編集」をオンにしてください。");
+      return;
+    }
+    this.inkScrollMode = !this.inkScrollMode;
+    this.closeDockPopover();
+    // トグル直後の最初の1タッチから反映されるよう、同期で全 canvas に適用する
+    this.updateAllInkCanvasInteractivity();
+    this.refreshDockUI();
+    new Notice(
+      this.inkScrollMode
+        ? "スクロールモード: 指1本でページを動かせます（描画はできません）"
+        : "描画モード: 書き込みできます",
+      1800
+    );
+  }
+
+  // ---- v0.7.5 T2: 直近1ストロークの診断記録（pointer ハンドラから呼ぶ） ----
+  noteUiAction(label) {
+    this.lastUiAction = { label, at: Date.now() };
+  }
+
+  describeInkGateReject(e) {
+    const mode = this.getInputMode();
+    const w = typeof e?.width === "number" ? Math.round(e.width) : "?";
+    const h = typeof e?.height === "number" ? Math.round(e.height) : "?";
+    return `入力ゲートで破棄(入力=${mode}, pointerType=${e?.pointerType || "?"}, 接触=${w}x${h})`;
+  }
+
+  noteInkDiagDown(e, surface, accepted, reason) {
+    this.lastInkDiag = {
+      at: Date.now(),
+      surface,
+      ui: this.lastUiAction ? this.lastUiAction.label : "(未操作)",
+      tool: this.directPenTool,
+      penStyle: this.directPenStyle,
+      pointerType: e?.pointerType || "?",
+      pointerId: e?.pointerId,
+      accepted: !!accepted,
+      reason,
+      savedCount: null,
+      savedStyle: null,
+      tapeRevealed: !!this.tapeRevealed,
+      scrollMode: !!this.inkScrollMode,
+    };
+  }
+
+  noteInkDiagSaved(count, stroke) {
+    const d = this.lastInkDiag;
+    if (!d || !d.accepted) return;
+    d.savedCount = count;
+    d.savedStyle = stroke?.penStyle || stroke?.tool || "?";
+  }
+
+  formatInkDiagLine() {
+    const d = this.lastInkDiag;
+    if (!d) return "直近ストローク: なし（まだ書き込みなし）";
+    const saved =
+      d.savedCount === null
+        ? d.accepted
+          ? "未確定/保存なし"
+          : "保存なし(破棄)"
+        : `${d.savedCount}本(${d.savedStyle})`;
+    return [
+      `UI: ${d.ui}`,
+      `penStyle: ${d.penStyle}(tool:${d.tool})`,
+      `ポインタ: ${d.accepted ? "受理" : "破棄"}/${d.reason}`,
+      `保存後ストローク数: ${saved}`,
+      `テープ表示フラグ: ${d.tapeRevealed ? "透かし(true)" : "隠す(false)"}`,
+    ].join(" | ");
+  }
+
   diagnosePdfInkDrawing() {
     const kind = this.getActiveTargetKind() || "none";
     const mode = this.getInputMode();
@@ -4522,14 +4633,18 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       activeCanvasCount: canvases.length,
       canvases: details,
     };
+    summary.scrollMode = this.inkScrollMode;
+    summary.lastInkDiag = this.lastInkDiag;
+    summary.lastUiAction = this.lastUiAction;
     console.log("[pdf-sketch-gemini] 描画診断:", summary);
+    const inkLine = this.formatInkDiagLine();
     const first = details[0];
     const firstMsg = first
       ? `pointer-events:${first.computedPointerEvents} / touch-action:${first.computedTouchAction} / bound:${first.inkBound}`
       : "active canvas なし";
     new Notice(
-      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: ${canvases.length}枚 (${firstMsg})`,
-      10000
+      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: ${canvases.length}枚 (${firstMsg})\nモード: ${this.inkScrollMode ? "スクロール" : "描画"}\n${inkLine}`,
+      15000
     );
   }
 
@@ -4813,6 +4928,12 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     for (const p of DOCK_POSITIONS) {
       this.dockEl.toggleClass(`is-pos-${p}`, p === pos);
     }
+    // v0.7.5 T4: 畳んだ時の寄せ先（位置のみ。表示/非表示の hidden クラスとは直交）
+    const endSide = this.getDockCollapseEnd(pos);
+    for (const e of ["top", "right", "bottom", "left"]) {
+      this.dockEl.toggleClass(`is-end-${e}`, e === endSide);
+    }
+    this.updateDockCollapseButton();
     if (this.dockPosBtn) {
       const label = DOCK_POSITION_LABELS[pos] || "上";
       this.dockPosBtn.setAttribute(
@@ -4822,6 +4943,123 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
     if (this.openPopover === "dockpos") {
       this.renderDockPopover();
+    }
+  }
+
+  // v0.7.5 T4: 辺ごとの畳み先。既定: 縦バー(左/右)→上端、横バー上辺→右端、横バー下辺→左端。
+  getDockCollapseEnd(pos = null) {
+    const p = this.normalizeDockPosition(pos || this.getDockPosition());
+    const opposite = this.settings?.dockCollapseOpposite?.[p] === true;
+    if (p === "right" || p === "left") return opposite ? "bottom" : "top";
+    if (p === "top") return opposite ? "left" : "right";
+    return opposite ? "right" : "left";
+  }
+
+  updateDockCollapseButton() {
+    const btn = this.dockCollapseBtn;
+    if (!btn) return;
+    // 畳み中は展開方向（=辺の中央へ戻る向き）を向いたシェブロン。CSS が is-end-* で回転する。
+    setIconWithFallback(btn, this.dockCollapsed ? "chevron-left" : "chevron-right", 14);
+    btn.setAttribute(
+      "title",
+      this.dockCollapsed ? "ツールバーを展開" : "ツールバーを折りたたむ"
+    );
+  }
+
+  setDockCollapsed(collapsed) {
+    if (!this.dockEl) return;
+    // 畳む前にサブバーを閉じる（展開時に自動で開き直さない）
+    if (collapsed && this.openPopover !== null) {
+      this.openPopover = null;
+      this.renderDockPopover();
+    }
+    this.dockCollapsed = !!collapsed;
+    this.dockEl.toggleClass("is-collapsed", this.dockCollapsed);
+    this.updateDockCollapseButton();
+    this.renderDockPopover();
+    if (this.dockCollapsed && !this.settings.dockCollapseNoticeShown) {
+      this.settings.dockCollapseNoticeShown = true;
+      new Notice("畳んだツールバーは角に移動します");
+      this.saveSettings();
+    }
+  }
+
+  // ---- v0.7.5 T3: 設定・コマンドパレット等のモーダル表示中はドックを隠す ----
+  hasForeignModalOpen() {
+    if (typeof document === "undefined" || !document.querySelectorAll) return false;
+    const list = document.querySelectorAll(".modal-container");
+    for (const el of Array.from(list || [])) {
+      if (el.classList && el.classList.contains(OWN_MODAL_CLASS)) continue;
+      return true;
+    }
+    return false;
+  }
+
+  setDockOverlayHidden(hidden) {
+    this._dockOverlayHidden = !!hidden;
+    if (this.dockEl) this.dockEl.toggleClass("is-overlay-hidden", this._dockOverlayHidden);
+    if (this._dockOverlayHidden && this.openPopover !== null) {
+      this.openPopover = null;
+      this.renderDockPopover();
+    }
+  }
+
+  evaluateDockOverlay() {
+    if (this.hasForeignModalOpen()) {
+      if (this._dockOverlayRestoreTimer) {
+        window.clearTimeout(this._dockOverlayRestoreTimer);
+        this._dockOverlayRestoreTimer = null;
+      }
+      if (!this._dockOverlayHidden) this.setDockOverlayHidden(true);
+      return;
+    }
+    if (this._dockOverlayHidden && !this._dockOverlayRestoreTimer) {
+      // モーダル間ハンドオーバーのチラつき防止: 約140ms待って再判定してから復帰
+      this._dockOverlayRestoreTimer = window.setTimeout(() => {
+        this._dockOverlayRestoreTimer = null;
+        if (!this.hasForeignModalOpen()) this.setDockOverlayHidden(false);
+      }, 140);
+    }
+  }
+
+  observeModalContainers() {
+    if (!this._dockOverlayInnerObserver) return;
+    // 消えた container を掴み続けないよう、毎回張り直す（監視対象は childList のみ・subtree なし）
+    this._dockOverlayInnerObserver.disconnect();
+    for (const el of Array.from(document.querySelectorAll(".modal-container") || [])) {
+      if (el.classList && el.classList.contains(OWN_MODAL_CLASS)) continue;
+      this._dockOverlayInnerObserver.observe(el, { childList: true });
+    }
+  }
+
+  setupDockOverlayWatcher() {
+    this.teardownDockOverlayWatcher();
+    if (typeof MutationObserver === "undefined" || typeof document === "undefined" || !document.body) {
+      return;
+    }
+    this._dockOverlayInnerObserver = new MutationObserver(() => this.evaluateDockOverlay());
+    this._dockOverlayBodyObserver = new MutationObserver(() => {
+      this.observeModalContainers();
+      this.evaluateDockOverlay();
+    });
+    this._dockOverlayBodyObserver.observe(document.body, { childList: true });
+    this.observeModalContainers();
+    // 起動時にも1回判定（モーダルが開いた状態でプラグインが再読込された場合）
+    this.evaluateDockOverlay();
+  }
+
+  teardownDockOverlayWatcher() {
+    if (this._dockOverlayBodyObserver) {
+      this._dockOverlayBodyObserver.disconnect();
+      this._dockOverlayBodyObserver = null;
+    }
+    if (this._dockOverlayInnerObserver) {
+      this._dockOverlayInnerObserver.disconnect();
+      this._dockOverlayInnerObserver = null;
+    }
+    if (this._dockOverlayRestoreTimer) {
+      window.clearTimeout(this._dockOverlayRestoreTimer);
+      this._dockOverlayRestoreTimer = null;
     }
   }
 
@@ -4835,6 +5073,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   createRightDock() {
     if (this.dockEl) this.dockEl.remove();
     this.dockPosBtn = null;
+    this.dockCollapseBtn = null;
 
     const dock = document.body.createDiv({ cls: "pdf-sketch-dock" });
     this.dockEl = dock;
@@ -4849,21 +5088,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       cls: "pdf-sketch-dock-btn pdf-sketch-dock-collapse",
       attr: { title: "ツールバーを折りたたむ" },
     });
-    setIconWithFallback(
-      collapseBtn,
-      this.dockCollapsed ? "chevron-left" : "chevron-right",
-      14
-    );
+    this.dockCollapseBtn = collapseBtn;
     collapseBtn.onclick = () => {
-      this.dockCollapsed = !this.dockCollapsed;
-      if (this.dockCollapsed) this.openPopover = null;
-      dock.toggleClass("is-collapsed", this.dockCollapsed);
-      setIconWithFallback(
-        collapseBtn,
-        this.dockCollapsed ? "chevron-left" : "chevron-right",
-        14
-      );
-      this.renderDockPopover();
+      this.setDockCollapsed(!this.dockCollapsed);
     };
 
     const posBtn = mainBar.createEl("button", {
@@ -4885,7 +5112,10 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       const ic = btn.createSpan({ cls: "pdf-sketch-dock-main-icon" });
       setIconWithFallback(ic, icon, 17);
       const lbl = btn.createSpan({ cls: "pdf-sketch-dock-main-label", text: label });
-      btn.onclick = onClick;
+      btn.onclick = (ev) => {
+        this.noteUiAction(`ドック「${label}」`);
+        return onClick(ev);
+      };
       return { btn, ic, lbl };
     };
 
@@ -4899,6 +5129,15 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         this.toggleDirectWriteMode();
       }
     );
+
+    // 1b. 描画 / スクロール 明示切替（v0.7.5 T1。セッション内のみ・永続化しない）
+    this.dockScrollObj = makeMainBtn(
+      "pencil",
+      "描画",
+      "描画 / スクロール切替（現在: 描画）",
+      () => this.toggleInkScrollMode()
+    );
+    this.dockScrollObj.lbl.addClass("pdf-sketch-dock-scroll-label");
 
     // 2. ペン（種類・太さ・マイセット）
     this.dockPenObj = makeMainBtn(
@@ -4917,6 +5156,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
         if (!alreadyActive) {
           this.directWriteMode = true;
+          this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
           this.directPenTool = "pen";
           this.directPenStyle = this.lastNonHighlighterStyle || "ballpen";
           this.openPopover = null;
@@ -4952,6 +5192,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
         if (!alreadyActive) {
           this.directWriteMode = true;
+          this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
           this.directPenTool = "pen";
           this.directPenStyle = "highlighter";
           this.openPopover = null;
@@ -4980,6 +5221,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         const alreadyActive = this.directWriteMode && this.directPenTool === "eraser";
         if (!alreadyActive) {
           this.directWriteMode = true;
+          this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
           this.directPenTool = "eraser";
           this.openPopover = null;
         } else {
@@ -5004,6 +5246,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         const alreadyActive = this.directWriteMode && this.directPenTool === "shape";
         if (!alreadyActive) {
           this.directWriteMode = true;
+          this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
           this.directPenTool = "shape";
           this.openPopover = null;
         } else {
@@ -5031,6 +5274,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           return;
         }
         this.directWriteMode = true;
+        this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
         this.directPenTool = "text";
         this.openPopover = null;
         this.refreshDockUI();
@@ -5066,6 +5310,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           return;
         }
         this.directWriteMode = true;
+        this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
         this.directPenTool = "laser";
         this.openPopover = null;
         this.refreshDockUI();
@@ -5105,6 +5350,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         const alreadyActive = this.directWriteMode && this.directPenTool === "lasso";
         if (!alreadyActive) {
           this.directWriteMode = true;
+          this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
           this.directPenTool = "lasso";
           this.openPopover = null;
         } else {
@@ -5181,6 +5427,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     );
 
     this.applyDockPosition();
+    dock.toggleClass("is-overlay-hidden", !!this._dockOverlayHidden);
     this.refreshDockUI();
   }
 
@@ -5204,6 +5451,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         if (!this.getActiveTargetKind()) return;
         this.directBaseColor = c;
         this.directWriteMode = true;
+        this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
         this.directPenTool = "pen";
         this.directPenStyle = this.lastNonHighlighterStyle || "ballpen";
         this.refreshDockUI();
@@ -5257,6 +5505,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         setIconWithFallback(ic, st.icon, 15);
         b.createSpan({ text: st.label });
         b.onclick = () => {
+          this.noteUiAction(`ペン種ポップオーバー「${st.label}」`);
           this.directPenTool = "pen";
           this.directPenStyle = st.id;
           this.lastNonHighlighterStyle = st.id;
@@ -5656,6 +5905,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         b.onclick = () => {
           this.shapeType = sh.id;
           this.directWriteMode = true;
+          this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
           this.directPenTool = "shape";
           this.renderDockPopover();
         };
@@ -5696,6 +5946,26 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     if (!supported && this.directWriteMode) {
       this.directWriteMode = false;
       this.openPopover = null;
+    }
+
+    // v0.7.5 T1: 編集モードでなければスクロールモードは意味を持たない（編集に入り直すと常に描画から開始）
+    if (!this.directWriteMode && this.inkScrollMode) {
+      this.inkScrollMode = false;
+      this.updateAllInkCanvasInteractivity();
+    }
+    if (this.dockScrollObj) {
+      const scrolling = supported && this.directWriteMode && this.inkScrollMode;
+      setIconWithFallback(this.dockScrollObj.ic, scrolling ? "hand" : "pencil", 17);
+      this.dockScrollObj.lbl.setText(scrolling ? "スクロール" : "描画");
+      this.dockScrollObj.btn.setAttribute(
+        "title",
+        scrolling
+          ? "現在: スクロール（タップで描画に切替。指1本でPDFを動かせます）"
+          : "現在: 描画（タップでスクロールに切替）"
+      );
+      this.dockScrollObj.btn.toggleClass("is-dimmed", !supported || !this.directWriteMode);
+      this.dockScrollObj.btn.toggleClass("is-active", supported && this.directWriteMode && !scrolling);
+      this.dockScrollObj.btn.toggleClass("is-scroll-mode", scrolling);
     }
 
     if (this.dockModeObj) {
@@ -6485,6 +6755,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     });
 
     this.directWriteMode = true;
+    this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
     this.directPenTool = "lasso";
     this.closeDockPopover();
     this.refreshDockUI();
@@ -6878,10 +7149,23 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     return await this.getTemplateImage(f);
   }
 
+  // v0.7.5 T1: オーバーレイ canvas の pointer-events / touch-action を決める単一の決定関数。
+  //  閲覧モード / 編集×スクロールモード: pointer-events:none + touch-action:auto（下層のネイティブスクロールへ透過）
+  //  編集×描画モード: pointer-events:auto + touch-action:none（従来動作）
+  getCanvasInteractivity() {
+    const writing = !!this.directWriteMode && !this.inkScrollMode;
+    return {
+      writing,
+      pointerEvents: writing ? "auto" : "none",
+      touchAction: writing ? "none" : "auto",
+    };
+  }
+
   applyCanvasInteractivity(canvas) {
-    const wantWriting = !!this.directWriteMode;
-    const wantPointerEvents = wantWriting ? "auto" : "none";
-    const wantTouchAction = wantWriting ? "none" : "auto";
+    const want = this.getCanvasInteractivity();
+    const wantWriting = want.writing;
+    const wantPointerEvents = want.pointerEvents;
+    const wantTouchAction = want.touchAction;
     if (canvas.style.pointerEvents !== wantPointerEvents) {
       canvas.style.pointerEvents = wantPointerEvents;
     }
@@ -7619,12 +7903,19 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         }
       }
 
-      if (!this.shouldAcceptInkPointer(e)) {
+      if (e.isPrimary === false && activePointerId !== null) {
+        this.noteInkDiagDown(e, "PDF", false, "描画中の2本目の接触を破棄");
         return;
       }
+      if (!this.shouldAcceptInkPointer(e)) {
+        this.noteInkDiagDown(e, "PDF", false, this.describeInkGateReject(e));
+        return;
+      }
+      this.noteInkDiagDown(e, "PDF", true, "受理");
 
       this.closeDockPopover();
-      e.preventDefault();
+      // v0.7.5 T2: テキストツールのタップでは preventDefault を呼ばない（iOS のキーボード起動を妨げない）
+      if (this.directPenTool !== "text") e.preventDefault();
       e.stopPropagation();
       try {
         activeCanvas.setPointerCapture(e.pointerId);
@@ -8081,6 +8372,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       if (activeStroke) {
         delete activeStroke._straightened;
         info.strokes.push(activeStroke);
+        this.noteInkDiagSaved(info.strokes.length, activeStroke);
         activeStroke = null;
         strokeRedoSnapshot = null;
         this.renderPageInkCanvas(canvas, info.strokes);
@@ -8305,6 +8597,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     });
 
     this.directWriteMode = true;
+    this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
     this.directPenTool = "lasso";
     this.closeDockPopover();
     this.refreshDockUI();
@@ -9057,9 +9350,15 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         }
       }
 
-      if (!this.shouldAcceptInkPointer(e)) {
+      if (e.isPrimary === false && activePointerId !== null) {
+        this.noteInkDiagDown(e, "Markdown", false, "描画中の2本目の接触を破棄");
         return;
       }
+      if (!this.shouldAcceptInkPointer(e)) {
+        this.noteInkDiagDown(e, "Markdown", false, this.describeInkGateReject(e));
+        return;
+      }
+      this.noteInkDiagDown(e, "Markdown", true, "受理");
 
       if (this.directPenTool === "text") {
         new Notice("テキストボックスはPDF・手書きノートのみ対応しています。");
@@ -9465,6 +9764,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       if (activeStroke) {
         delete activeStroke._straightened;
         info.strokes.push(activeStroke);
+        this.noteInkDiagSaved(info.strokes.length, activeStroke);
         activeStroke = null;
         strokeRedoSnapshot = null;
         this.renderMdInkCanvas(canvas, info.strokes);
@@ -9850,6 +10150,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         pageDef.strokes.push(s);
       }
       this.directWriteMode = true;
+      this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
       this.directPenTool = "lasso";
       this.closeDockPopover();
       this.refreshDockUI();
@@ -9897,6 +10198,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         inkData.pages[pageNumber].push(s);
       }
       this.directWriteMode = true;
+      this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
       this.directPenTool = "lasso";
       this.closeDockPopover();
       this.refreshDockUI();
@@ -9938,6 +10240,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         data.strokes.push(s);
       }
       this.directWriteMode = true;
+      this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
       this.directPenTool = "lasso";
       this.closeDockPopover();
       this.refreshDockUI();
@@ -10211,6 +10514,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     await leaf.openFile(createdFile);
 
     this.directWriteMode = true;
+    this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
     this.refreshDockUI();
     new Notice(`手書きノートを作成しました: ${createdFile.path}`);
   }
@@ -11876,6 +12180,14 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       this.settings.tapeColor = "#ffd66e";
     }
     this.settings.dockPosition = this.normalizeDockPosition(this.settings.dockPosition);
+    const rawOpp =
+      this.settings.dockCollapseOpposite && typeof this.settings.dockCollapseOpposite === "object"
+        ? this.settings.dockCollapseOpposite
+        : {};
+    this.settings.dockCollapseOpposite = {};
+    for (const p of DOCK_POSITIONS) {
+      this.settings.dockCollapseOpposite[p] = rawOpp[p] === true;
+    }
   }
 
   async saveSettings() {
@@ -12429,6 +12741,37 @@ class PdfSketchSettingTab extends PluginSettingTab {
         });
       });
 
+    // v0.7.5 T4: 辺ごとの「畳んだ時の寄せ先」
+    const collapseEndLabels = {
+      right: ["上端（既定）", "下端"],
+      left: ["上端（既定）", "下端"],
+      top: ["右端（既定）", "左端"],
+      bottom: ["左端（既定）", "右端"],
+    };
+    const collapseEdgeNames = { right: "右", left: "左", top: "上", bottom: "下" };
+    for (const edge of DOCK_POSITIONS) {
+      new Setting(containerEl)
+        .setName(`畳んだドックの寄せ先（${collapseEdgeNames[edge]}辺）`)
+        .setDesc(
+          `ドックを${collapseEdgeNames[edge]}辺に置いて畳んだ時、辺のどちらの端に寄せるかを選びます`
+        )
+        .addDropdown((dd) => {
+          dd.addOption("default", collapseEndLabels[edge][0]);
+          dd.addOption("opposite", collapseEndLabels[edge][1]);
+          dd.setValue(
+            this.plugin.settings.dockCollapseOpposite?.[edge] === true ? "opposite" : "default"
+          );
+          dd.onChange(async (value) => {
+            if (!this.plugin.settings.dockCollapseOpposite) {
+              this.plugin.settings.dockCollapseOpposite = {};
+            }
+            this.plugin.settings.dockCollapseOpposite[edge] = value === "opposite";
+            this.plugin.applyDockPosition();
+            await this.plugin.saveSettings();
+          });
+        });
+    }
+
     new Setting(containerEl)
       .setName("暗記テープの色")
       .setDesc("ペンの「テープ」スタイルで使用するマスキング色")
@@ -12543,6 +12886,8 @@ class TextBoxModal extends Modal {
     const { contentEl } = this;
     contentEl.empty();
     contentEl.addClass("pdf-sketch-text-modal");
+    // v0.7.5 T2: モーダルを上寄せ配置（キーボードに隠れにくくする。CSS 側で位置指定）
+    if (this.containerEl) this.containerEl.addClass("pdf-sketch-text-modal-container");
     contentEl.createEl("h3", {
       text: this.isEdit ? "テキストを編集" : "テキストボックスを追加",
     });
@@ -12646,7 +12991,13 @@ class TextBoxModal extends Modal {
         submit();
       }
     });
-    window.setTimeout(() => textarea.focus(), 40);
+    // v0.7.5 T2: ユーザー操作の同期コンテキスト内で focus（modal.open() → onOpen 直後）。
+    // setTimeout だと iOS はユーザー操作扱いを失いキーボードが出ない。
+    try {
+      textarea.focus({ preventScroll: true });
+    } catch (_) {
+      textarea.focus();
+    }
   }
 
   onClose() {
@@ -12757,3 +13108,15 @@ class TranscribeResultModal extends Modal {
     this.contentEl.empty();
   }
 }
+
+// v0.7.5 T3: 自プラグインのモーダルに目印クラスを付与（ドック自動非表示の除外対象）
+[
+  VaultTemplateSuggestModal,
+  VaultImageSuggestModal,
+  InsertImageModal,
+  CreateA4NoteModal,
+  ChangePageTemplateModal,
+  TextBoxModal,
+  InsertStampModal,
+  TranscribeResultModal,
+].forEach(markOwnModalClass);

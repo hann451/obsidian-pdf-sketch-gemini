@@ -268,6 +268,107 @@
   max-height: min(calc(100dvh - 148px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)), 42dvh);
 }
 
+/* ===== v0.7.5 T4: 畳んだドックは辺の端に寄せる（anchor 切替 + transition。translate 計算はしない） ===== */
+:root {
+  --pdf-sketch-collapse-gap: 12px;
+  --pdf-sketch-collapse-safe-top: 44px; /* 縦バーを上端へ寄せる時、Obsidian「…」/タブ「×」を避ける */
+  --pdf-sketch-collapse-safe-right: 8px; /* 横バーを右端へ寄せる時の追加マージン */
+}
+
+.pdf-sketch-dock {
+  transition: top 0.2s ease, bottom 0.2s ease, left 0.2s ease, right 0.2s ease,
+    transform 0.2s ease;
+}
+
+.pdf-sketch-dock.is-collapsed {
+  transform: none;
+}
+
+/* 縦バー（左/右）: 上端 or 下端へ */
+.pdf-sketch-dock.is-collapsed.is-pos-right {
+  right: calc(var(--pdf-sketch-collapse-gap, 12px) + env(safe-area-inset-right, 0px));
+  left: auto;
+}
+
+.pdf-sketch-dock.is-collapsed.is-pos-left {
+  left: calc(var(--pdf-sketch-collapse-gap, 12px) + env(safe-area-inset-left, 0px));
+  right: auto;
+}
+
+.pdf-sketch-dock.is-collapsed.is-pos-right.is-end-top,
+.pdf-sketch-dock.is-collapsed.is-pos-left.is-end-top {
+  top: calc(
+    var(--pdf-sketch-collapse-gap, 12px) + env(safe-area-inset-top, 0px) +
+      var(--pdf-sketch-collapse-safe-top, 44px)
+  );
+  bottom: auto;
+}
+
+.pdf-sketch-dock.is-collapsed.is-pos-right.is-end-bottom,
+.pdf-sketch-dock.is-collapsed.is-pos-left.is-end-bottom {
+  top: auto;
+  bottom: calc(var(--pdf-sketch-collapse-gap, 12px) + env(safe-area-inset-bottom, 0px));
+}
+
+/* 横バー（上/下）: 縦位置は従来のまま、横方向を右端 or 左端へ */
+.pdf-sketch-dock.is-collapsed.is-pos-top.is-end-right,
+.pdf-sketch-dock.is-collapsed.is-pos-bottom.is-end-right {
+  left: auto;
+  right: calc(
+    var(--pdf-sketch-collapse-gap, 12px) + env(safe-area-inset-right, 0px) +
+      var(--pdf-sketch-collapse-safe-right, 8px)
+  );
+}
+
+.pdf-sketch-dock.is-collapsed.is-pos-top.is-end-left,
+.pdf-sketch-dock.is-collapsed.is-pos-bottom.is-end-left {
+  right: auto;
+  left: calc(var(--pdf-sketch-collapse-gap, 12px) + env(safe-area-inset-left, 0px));
+}
+
+/* 畳んだバー: タップ標的は最小 28px 以上（実寸 32px） */
+.pdf-sketch-dock.is-collapsed .pdf-sketch-dock-main {
+  width: auto;
+  max-width: none;
+  padding: 4px;
+  overflow: visible;
+}
+
+.pdf-sketch-dock.is-collapsed .pdf-sketch-dock-collapse {
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  min-height: 32px;
+}
+
+/* 畳み中のシェブロンは展開方向（辺の中央へ戻る向き）を向ける */
+.pdf-sketch-dock.is-collapsed.is-end-right .pdf-sketch-dock-collapse svg {
+  transform: rotate(0deg);
+}
+
+.pdf-sketch-dock.is-collapsed.is-end-left .pdf-sketch-dock-collapse svg {
+  transform: rotate(180deg);
+}
+
+.pdf-sketch-dock.is-collapsed.is-end-top .pdf-sketch-dock-collapse svg {
+  transform: rotate(-90deg);
+}
+
+.pdf-sketch-dock.is-collapsed.is-end-bottom .pdf-sketch-dock-collapse svg {
+  transform: rotate(90deg);
+}
+
+/* ===== v0.7.5 T3: 設定・モーダル表示中はドックを隠す（opacity / visibility / pointer-events のみ） ===== */
+.pdf-sketch-dock.is-overlay-hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.pdf-sketch-dock.is-overlay-hidden * {
+  pointer-events: none !important;
+}
+
 .pdf-sketch-dock-btn.is-dimmed {
   opacity: 0.42;
 }
@@ -1281,7 +1382,7 @@
   min-height: 92px;
   resize: vertical;
   margin-top: 6px;
-  font-size: 14px;
+  font-size: 16px; /* v0.7.5 T2: 16px 未満だと iOS が入力時に自動ズームする */
   line-height: 1.45;
 }
 
@@ -1310,4 +1411,26 @@
   justify-content: flex-end;
   gap: 8px;
   margin-top: 14px;
+}
+
+/* ===== v0.7.5 T2: テキスト入力モーダルは上寄せ（iOS キーボードに隠れにくくする） ===== */
+.modal-container.pdf-sketch-text-modal-container {
+  align-items: flex-start;
+  padding-top: calc(env(safe-area-inset-top, 0px) + 12px);
+}
+
+.modal-container.pdf-sketch-text-modal-container > .modal {
+  margin-top: 0;
+}
+
+/* ===== v0.7.5 T1: 描画 / スクロール 切替ボタン ===== */
+.pdf-sketch-dock-scroll-label {
+  font-size: 8px;
+  letter-spacing: -0.3px;
+}
+
+.pdf-sketch-dock-btn.is-scroll-mode {
+  background: var(--color-orange, #e0872b);
+  color: #fff;
+  border-color: var(--color-orange, #e0872b);
 }
