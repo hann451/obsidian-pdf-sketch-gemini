@@ -1715,6 +1715,8 @@ class FingerScrollController {
     this.multiBlock = false; // 全ポインタが離れるまで候補化しない
     this.cooldownUntil = 0;
     this.cand = null;
+    this.lastClaimDiag = "";
+    this.lastExplicitScroller = null;
     this.inertia = null;
     this._attached = false;
     this._h = {
@@ -1917,21 +1919,60 @@ class FingerScrollController {
   // ---- 面の pointerdown ハンドラから呼ぶ: 指スクロール候補として引き受けるか ----
   // true を返した場合、面のハンドラは描画処理に進まず return すること。
   claim(e, canvas, surface, { strokeActive = false } = {}) {
-    if (!e || !this.isAuto()) return false;
-    if (e.pointerType !== "touch") return false;
-    if (isStylusLikePointer(e)) return false;
+    const reject = (reason) => {
+      this.lastClaimDiag = reason;
+      return false;
+    };
+    const contactSize = (e) => {
+      if (!e) return "";
+      const parts = [];
+      if (typeof e.width === "number") parts.push(`w=${e.width}`);
+      if (typeof e.height === "number") parts.push(`h=${e.height}`);
+      return parts.length ? ` ${parts.join(" ")}` : "";
+    };
+    if (!e) return reject("棄却:イベント無し");
+    if (!this.isAuto()) return reject(`棄却:モード/編集OFF${contactSize(e)}`);
+    if (e.pointerType !== "touch") return reject(`棄却:ペン的接触${contactSize(e)}`);
+    const hasWidth = typeof e.width === "number" && e.width > 0;
+    const hasHeight = typeof e.height === "number" && e.height > 0;
+    if (!hasWidth && !hasHeight) return reject(`棄却:サイズ無し${contactSize(e)}`);
+    if (isStylusLikePointer(e)) return reject(`棄却:ペン的接触${contactSize(e)}`);
     const w = e.width;
     const h = e.height;
-    if (!(typeof w === "number" && w > 0 && typeof h === "number" && h > 0)) return false;
-    if (Math.max(w, h) > FINGER_SCROLL.MAX_DIM_PX || w * h > FINGER_SCROLL.MAX_AREA_PX2) return false;
-    if (strokeActive) return false;
+    if (!(typeof w === "number" && w > 0 && typeof h === "number" && h > 0))
+      return reject(`棄却:サイズ無し${contactSize(e)}`);
+    if (Math.max(w, h) > FINGER_SCROLL.MAX_DIM_PX || w * h > FINGER_SCROLL.MAX_AREA_PX2)
+      return reject(`棄却:掌ガード${contactSize(e)}`);
+    if (strokeActive) return reject(`棄却:ストローク中${contactSize(e)}`);
     const t = this.now();
-    if (this.multiBlock || this.touching.size !== 1 || !this.touching.has(e.pointerId)) return false;
-    if (t < this.cooldownUntil) return false;
-    if (this.suppressed.has(e.pointerId)) return false;
-    if (this.cand) return false;
+    if (this.multiBlock || this.touching.size !== 1 || !this.touching.has(e.pointerId))
+      return reject(`棄却:マルチタッチ${contactSize(e)}`);
+    if (t < this.cooldownUntil) return reject(`棄却:クールダウン${contactSize(e)}`);
+    if (this.suppressed.has(e.pointerId)) return reject(`棄却:抑制対象${contactSize(e)}`);
+    if (this.cand) return reject(`棄却:候補あり${contactSize(e)}`);
+    this.lastExplicitScroller = null;
     const scroller = this.resolveScroller(canvas, surface);
-    if (!scroller) return true; // 溢れていない: スクロールしない（指では描かない）
+    const describeScroller = (el) => {
+      if (!el) return "(なし)";
+      const id = typeof el.id === "string" && el.id ? `#${el.id}` : "";
+      const classes =
+        typeof el.className === "string"
+          ? el.className
+              .trim()
+              .split(/\s+/)
+              .filter(Boolean)
+              .map((name) => `.${name}`)
+              .join("")
+          : "";
+      const label = id || classes || (el.tagName ? el.tagName.toLowerCase() : "要素");
+      return `${label} ${el.scrollHeight}/${el.clientHeight}`;
+    };
+    if (!scroller) {
+      this.lastClaimDiag = this.lastExplicitScroller
+        ? `スクローラ未解決（明示=${describeScroller(this.lastExplicitScroller)}）${contactSize(e)}`
+        : `スクローラ未解決${contactSize(e)}`;
+      return true; // スクロールしない（指では描かない）
+    }
     this.cand = {
       id: e.pointerId,
       canvas,
@@ -1949,6 +1990,7 @@ class FingerScrollController {
       scrollStartAt: 0,
       captured: false,
     };
+    this.lastClaimDiag = `候補登録 scroller=${describeScroller(scroller)}${contactSize(e)}`;
     return true;
   }
 
@@ -1968,8 +2010,8 @@ class FingerScrollController {
           ? this.plugin.resolvePdfScrollEl(canvas)
           : null;
     }
-    // 明示リゾルバで見つかったら確定（溢れていなければ「スクロールしない」。外側へは探索しない）
-    if (explicit) return FingerScrollController.isOverflowing(explicit) ? explicit : null;
+    this.lastExplicitScroller = explicit;
+    if (explicit && FingerScrollController.isOverflowing(explicit)) return explicit;
     return this.findScrollableAncestor(canvas);
   }
 
@@ -5089,7 +5131,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       ? `pointer-events:${first.computedPointerEvents} / touch-action:${first.computedTouchAction} / bound:${first.inkBound}`
       : "active canvas なし";
     new Notice(
-      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: ${canvases.length}枚 (${firstMsg})\nモード: ${(INK_MODE_LABEL[this.inkMode] || this.inkMode)}\n${inkLine}`,
+      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: ${canvases.length}枚 (${firstMsg})\nモード: ${(INK_MODE_LABEL[this.inkMode] || this.inkMode)}\n指スクロール: ${this.fingerScroll?.lastClaimDiag || "(未記録)"}\n${inkLine}`,
       15000
     );
   }
