@@ -1218,7 +1218,7 @@ function attachStylusScrollGuard(canvas, plugin) {
   const handler = (e) => {
     if (!plugin.directWriteMode) return;
     // v0.7.5 T1: スクロールモードではネイティブスクロールを妨げない（preventDefault しない）
-    if (plugin.inkScrollMode) return;
+    if (plugin.inkMode === "scroll") return;
     const mode = typeof plugin.getInputMode === "function" ? plugin.getInputMode() : (plugin.directPencilOnly ? "pencil" : "smart");
     if (mode !== "pencil") {
       e.preventDefault();
@@ -1569,6 +1569,7 @@ function attachMultiTouchTapGestures(el, plugin, { isPenDrawing, onUndo, onRedo 
     startPositions.clear();
     el._multiTouchActive = false;
     el._touchActionUnrolled = false;
+    el._fingerScrollTouched = false;
   };
 
   el.addEventListener(
@@ -1631,6 +1632,7 @@ function attachMultiTouchTapGestures(el, plugin, { isPenDrawing, onUndo, onRedo 
         if (e.touches.length === 0) {
           cancelled = false;
           startPositions.clear();
+          el._fingerScrollTouched = false;
         }
         return;
       }
@@ -1639,6 +1641,7 @@ function attachMultiTouchTapGestures(el, plugin, { isPenDrawing, onUndo, onRedo 
       const hasUnrolledTouchStroke = !!el._touchActionUnrolled;
       const valid =
         !cancelled &&
+        !el._fingerScrollTouched && // v0.7.6: 指スクロールが始まった接触はタップ扱いにしない
         !hasUnrolledTouchStroke &&
         plugin.directWriteMode &&
         elapsed <= 350 &&
@@ -1656,6 +1659,426 @@ function attachMultiTouchTapGestures(el, plugin, { isPenDrawing, onUndo, onRedo 
   );
 
   el.addEventListener("touchcancel", reset, { passive: true });
+}
+
+// ===========================================================================
+// v0.7.6: オートモード（指スクロール / ペン描画の自動判別）
+// ===========================================================================
+const INK_MODE_NEXT = Object.freeze({ auto: "scroll", scroll: "draw", draw: "auto" });
+const INK_MODE_LABEL = Object.freeze({ auto: "自動", scroll: "閲覧", draw: "描画" });
+const INK_MODE_ICON = Object.freeze({ auto: "sparkles", scroll: "hand", draw: "pencil" });
+const INK_MODE_TITLE = Object.freeze({
+  auto: "現在: 自動（ペンで描画・指でスクロール。タップで閲覧に切替）",
+  scroll: "現在: 閲覧（指1本でページを動かせます。タップで描画に切替）",
+  draw: "現在: 描画（従来の描画モード。タップで自動に切替）",
+});
+const INK_MODE_NOTICE = Object.freeze({
+  auto: "自動モード: ペンで描画・指でスクロール",
+  scroll: "閲覧モード: 指1本でページを動かせます（描画はできません）",
+  draw: "描画モード: 書き込みできます（指スクロールなし）",
+});
+
+const FINGER_SCROLL = Object.freeze({
+  MOVE_START_PX: 8, // 開始点からこの距離を超えたらスクロール開始
+  MAX_DIM_PX: 80, // 掌ガード: max(width,height) <= 80
+  MAX_AREA_PX2: 9000, // 掌ガード: width*height <= 9000
+  REWIND_MS: 400, // ペン着地時に巻き戻す: スクロール開始からの経過上限
+  REWIND_MAX_DISP_PX: 48, // ペン着地時に巻き戻す: 累積変位の上限
+  COOLDOWN_MS: 700, // ペン離脱後に指スクロールを始めない時間
+  FLING_STALE_MS: 80, // 最終 move からこれ以上経っていれば慣性なし
+  VEL_WINDOW_MS: 100, // 速度サンプル保持/算出の窓
+  VEL_MAX: 6.0, // px/ms
+  DECAY_PER_MS: 0.0032, // v *= exp(-DECAY * dt)
+  DT_MAX_MS: 50,
+  V_MIN: 0.04, // px/ms（これ未満で慣性停止）
+  STALE_POINTER_MS: 15000, // 離脱イベントを取りこぼしたポインタ記録の掃除
+});
+
+/**
+ * 指スクロール・コントローラ（プラグインに1つ。3面の pointerdown ハンドラから claim() を呼ぶ）。
+ * 状態: idle → pending(候補) → scrolling → inertia → idle
+ * window レベルの capture リスナで全ポインタを追跡し、ペン着地・マルチタッチ・クールダウンを面に依らず一元判定する。
+ */
+class FingerScrollController {
+  constructor(plugin, env = {}) {
+    this.plugin = plugin;
+    this.now =
+      env.now ||
+      (() => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()));
+    this.raf = env.raf || ((cb) => requestAnimationFrame(cb));
+    this.caf = env.caf || ((id) => cancelAnimationFrame(id));
+    this.target = env.target || (typeof window !== "undefined" ? window : null);
+    this.doc = env.doc || (typeof document !== "undefined" ? document : null);
+    this.touching = new Map(); // pointerId -> { type, seen }
+    this.penIds = new Set(); // ペン的ポインタ（離脱でクールダウン開始）
+    this.suppressed = new Set(); // 候補化しないポインタ
+    this.multiBlock = false; // 全ポインタが離れるまで候補化しない
+    this.cooldownUntil = 0;
+    this.cand = null;
+    this.inertia = null;
+    this._attached = false;
+    this._h = {
+      down: (e) => this.onPointerDown(e),
+      move: (e) => this.onPointerMove(e),
+      up: (e) => this.onPointerUp(e),
+      lost: (e) => this.onLostPointerCapture(e),
+      vis: () => {
+        if (this.doc && this.doc.visibilityState === "hidden") this.onModeChange();
+      },
+      blur: () => this.onModeChange(),
+      pagehide: () => this.onModeChange(), // v0.7.6 fix: ページ離脱/BFCache 入りでも完全リセット
+    };
+  }
+
+  get state() {
+    if (this.inertia) return "inertia";
+    if (this.cand) return this.cand.scrolling ? "scrolling" : "pending";
+    return "idle";
+  }
+
+  attach() {
+    if (this._attached || !this.target) return;
+    this._attached = true;
+    const t = this.target;
+    const o = { capture: true, passive: true };
+    t.addEventListener("pointerdown", this._h.down, o);
+    t.addEventListener("pointermove", this._h.move, o);
+    t.addEventListener("pointerup", this._h.up, o);
+    t.addEventListener("pointercancel", this._h.up, o);
+    t.addEventListener("lostpointercapture", this._h.lost, o);
+    t.addEventListener("blur", this._h.blur, true);
+    t.addEventListener("pagehide", this._h.pagehide);
+    if (this.doc) this.doc.addEventListener("visibilitychange", this._h.vis);
+  }
+
+  detach() {
+    if (!this._attached) return;
+    this._attached = false;
+    const t = this.target;
+    t.removeEventListener("pointerdown", this._h.down, true);
+    t.removeEventListener("pointermove", this._h.move, true);
+    t.removeEventListener("pointerup", this._h.up, true);
+    t.removeEventListener("pointercancel", this._h.up, true);
+    t.removeEventListener("lostpointercapture", this._h.lost, true);
+    t.removeEventListener("blur", this._h.blur, true);
+    t.removeEventListener("pagehide", this._h.pagehide);
+    if (this.doc) this.doc.removeEventListener("visibilitychange", this._h.vis);
+    this.onModeChange();
+  }
+
+  isAuto() {
+    return this.plugin.inkMode === "auto" && !!this.plugin.directWriteMode;
+  }
+
+  // ---- 停止系（冪等） ----
+  stopInertia() {
+    const it = this.inertia;
+    if (!it) return;
+    this.inertia = null;
+    if (it.rafId !== null) this.caf(it.rafId);
+    if (it.surface === "pdf") this.syncOverlays(it.scroller);
+  }
+
+  /**
+   * モード切替 / visibilitychange / blur / pagehide / 解除: 完全リセット。
+   * 慣性停止＋候補破棄（巻き戻しなし）に加え、抑制セット・マルチタッチブロック・ポインタ追跡レコードも全消去する。
+   * （15秒の古いレコード掃除 pruneStale は最後の安全弁として残す）
+   */
+  onModeChange() {
+    this.stopInertia();
+    this.cancelCandidate({ rewind: false });
+    this.suppressed.clear();
+    this.multiBlock = false;
+    this.touching.clear();
+    this.penIds.clear();
+  }
+
+  releaseCapture(c) {
+    // setPointerCapture は scrolling 確定時のみ行う（c.captured）。未捕捉なら解放しない。
+    if (!c || !c.captured) return;
+    c.captured = false;
+    try {
+      c.canvas?.releasePointerCapture?.(c.id);
+    } catch (_) {}
+  }
+
+  canRewind(c, t) {
+    if (!c || !c.scrolling || this.inertia) return false;
+    if (t - c.scrollStartAt > FINGER_SCROLL.REWIND_MS) return false;
+    return Math.hypot(c.vTop - c.startTop, c.vLeft - c.startLeft) <= FINGER_SCROLL.REWIND_MAX_DISP_PX;
+  }
+
+  /** 候補/実行中スクロールを破棄。rewind 条件を満たす場合のみ開始位置へ巻き戻し、それ以外は現在位置で確定。 */
+  cancelCandidate({ rewind = false, t = this.now() } = {}) {
+    const c = this.cand;
+    if (!c) return;
+    this.cand = null;
+    this.releaseCapture(c);
+    if (rewind && this.canRewind(c, t)) {
+      this.applyScroll(c.scroller, c.startTop, c.startLeft, c.surface);
+    }
+  }
+
+  // ---- window レベルのポインタ追跡 ----
+  pruneStale(t) {
+    for (const [id, rec] of this.touching) {
+      if (t - rec.seen > FINGER_SCROLL.STALE_POINTER_MS) {
+        this.touching.delete(id);
+        this.penIds.delete(id);
+        this.suppressed.delete(id);
+      }
+    }
+    if (this.touching.size === 0) {
+      this.multiBlock = false;
+      this.suppressed.clear();
+    }
+  }
+
+  onPointerDown(e) {
+    // 任意の pointerdown で慣性を止める
+    this.stopInertia();
+    if (!e || e.pointerType === "mouse") return;
+    const t = this.now();
+    this.pruneStale(t);
+    const id = e.pointerId;
+    const penLike = isStylusLikePointer(e);
+    this.touching.set(id, { type: e.pointerType, seen: t });
+    if (penLike) this.penIds.add(id);
+    // ペン的ポインタ: 条件を満たす場合のみ巻き戻し、触れている全ポインタを抑制対象に登録
+    if (penLike) {
+      this.cancelCandidate({ rewind: true, t });
+      for (const k of this.touching.keys()) this.suppressed.add(k);
+    }
+    // 2本目以降: 候補/実行中をキャンセルし、全ポインタが離れるまで候補化しない
+    if (this.touching.size > 1) {
+      this.cancelCandidate({ rewind: true, t });
+      this.multiBlock = true;
+    }
+  }
+
+  onPointerMove(e) {
+    if (!e || e.pointerType === "mouse") return;
+    const rec = this.touching.get(e.pointerId);
+    const t = this.now();
+    if (rec) rec.seen = t;
+    const c = this.cand;
+    if (!c || e.pointerId !== c.id) return;
+    c.samples.push({ t, x: e.clientX, y: e.clientY });
+    while (c.samples.length > 0 && t - c.samples[0].t > FINGER_SCROLL.VEL_WINDOW_MS) c.samples.shift();
+    c.lastMoveT = t;
+    const dx = e.clientX - c.sx;
+    const dy = e.clientY - c.sy;
+    if (!c.scrolling) {
+      if (Math.hypot(dx, dy) <= FINGER_SCROLL.MOVE_START_PX) return;
+      c.scrolling = true;
+      c.scrollStartAt = t;
+      // v0.7.6 fix: setPointerCapture は pending→scrolling 確定（8px超）時に行う。失敗してもスクロールは継続。
+      try {
+        c.canvas?.setPointerCapture?.(c.id);
+        c.captured = true;
+      } catch (_) {}
+      // 既存のタップ系ジェスチャ認識器（2本指Undo/3本指Redo）がこの接触を数えないよう共有
+      if (c.canvas) c.canvas._fingerScrollTouched = true;
+    }
+    const maxTop = Math.max(0, c.scroller.scrollHeight - c.scroller.clientHeight);
+    const maxLeft = Math.max(0, c.scroller.scrollWidth - c.scroller.clientWidth);
+    c.vTop = Math.min(maxTop, Math.max(0, c.startTop - dy));
+    c.vLeft = Math.min(maxLeft, Math.max(0, c.startLeft - dx));
+    this.applyScroll(c.scroller, c.vTop, c.vLeft, c.surface);
+  }
+
+  onPointerUp(e) {
+    if (!e || e.pointerType === "mouse") return;
+    const id = e.pointerId;
+    const t = this.now();
+    this.touching.delete(id);
+    this.suppressed.delete(id);
+    if (this.penIds.delete(id)) this.cooldownUntil = t + FINGER_SCROLL.COOLDOWN_MS;
+    const c = this.cand;
+    if (c && c.id === id) {
+      this.cand = null;
+      this.releaseCapture(c);
+      // pointercancel では慣性へ移行せず全停止
+      if (e.type !== "pointercancel" && c.scrolling) this.maybeStartInertia(c, t);
+    }
+    if (this.touching.size === 0) {
+      this.multiBlock = false;
+      this.suppressed.clear();
+    }
+  }
+
+  onLostPointerCapture(e) {
+    const c = this.cand;
+    if (!c || !e || e.pointerId !== c.id) return;
+    // 慣性へ移行せず全停止（pointerup 後は cand が既に null なので影響しない）
+    this.cand = null;
+  }
+
+  // ---- 面の pointerdown ハンドラから呼ぶ: 指スクロール候補として引き受けるか ----
+  // true を返した場合、面のハンドラは描画処理に進まず return すること。
+  claim(e, canvas, surface, { strokeActive = false } = {}) {
+    if (!e || !this.isAuto()) return false;
+    if (e.pointerType !== "touch") return false;
+    if (isStylusLikePointer(e)) return false;
+    const w = e.width;
+    const h = e.height;
+    if (!(typeof w === "number" && w > 0 && typeof h === "number" && h > 0)) return false;
+    if (Math.max(w, h) > FINGER_SCROLL.MAX_DIM_PX || w * h > FINGER_SCROLL.MAX_AREA_PX2) return false;
+    if (strokeActive) return false;
+    const t = this.now();
+    if (this.multiBlock || this.touching.size !== 1 || !this.touching.has(e.pointerId)) return false;
+    if (t < this.cooldownUntil) return false;
+    if (this.suppressed.has(e.pointerId)) return false;
+    if (this.cand) return false;
+    const scroller = this.resolveScroller(canvas, surface);
+    if (!scroller) return true; // 溢れていない: スクロールしない（指では描かない）
+    this.cand = {
+      id: e.pointerId,
+      canvas,
+      surface,
+      scroller,
+      sx: e.clientX,
+      sy: e.clientY,
+      startTop: scroller.scrollTop,
+      startLeft: scroller.scrollLeft,
+      vTop: scroller.scrollTop,
+      vLeft: scroller.scrollLeft,
+      samples: [{ t, x: e.clientX, y: e.clientY }],
+      lastMoveT: t,
+      scrolling: false,
+      scrollStartAt: 0,
+      captured: false,
+    };
+    return true;
+  }
+
+  // ---- スクローラ解決 ----
+  static isOverflowing(el) {
+    return !!el && (el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1);
+  }
+
+  resolveScroller(canvas, surface) {
+    if (!canvas || typeof canvas.closest !== "function") return null;
+    let explicit = null;
+    if (surface === "goodnotes") explicit = canvas.closest(".gnote-scroll-container");
+    else if (surface === "md") explicit = canvas.closest(".cm-scroller");
+    else if (surface === "pdf") {
+      explicit =
+        typeof this.plugin.resolvePdfScrollEl === "function"
+          ? this.plugin.resolvePdfScrollEl(canvas)
+          : null;
+    }
+    // 明示リゾルバで見つかったら確定（溢れていなければ「スクロールしない」。外側へは探索しない）
+    if (explicit) return FingerScrollController.isOverflowing(explicit) ? explicit : null;
+    return this.findScrollableAncestor(canvas);
+  }
+
+  findScrollableAncestor(canvas) {
+    const limit = canvas.closest(".workspace-leaf-content");
+    const win = this.target;
+    const isScrollStyle = (v) => v === "auto" || v === "scroll" || v === "overlay";
+    let cur = canvas.parentElement;
+    while (cur) {
+      let cs = null;
+      try {
+        cs = win && typeof win.getComputedStyle === "function" ? win.getComputedStyle(cur) : null;
+      } catch (_) {}
+      if (cs) {
+        const yOk = isScrollStyle(cs.overflowY) && cur.scrollHeight > cur.clientHeight + 1;
+        const xOk = isScrollStyle(cs.overflowX) && cur.scrollWidth > cur.clientWidth + 1;
+        if (yOk || xOk) return cur;
+      }
+      if (cur === limit || (this.doc && cur === this.doc.body)) break;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  // ---- スクロール反映 / 慣性 ----
+  applyScroll(el, top, left, surface) {
+    if (!el) return;
+    let done = false;
+    if (typeof el.scrollTo === "function") {
+      try {
+        el.scrollTo({ top, left, behavior: "instant" });
+        done = true;
+      } catch (_) {}
+    }
+    if (!done) {
+      el.scrollTop = top;
+      el.scrollLeft = left;
+    }
+    if (surface === "pdf") this.syncOverlays(el);
+  }
+
+  // PDF 面: 解決したスクローラが onPdfScroll の監視対象と異なる場合のみ手動で再配置を依頼する
+  syncOverlays(el) {
+    const p = this.plugin;
+    if (p && p.observedScrollEl !== el && typeof p.scheduleInkSync === "function") p.scheduleInkSync();
+  }
+
+  maybeStartInertia(c, t) {
+    if (t - c.lastMoveT >= FINGER_SCROLL.FLING_STALE_MS) return;
+    const s = c.samples.filter((p) => c.lastMoveT - p.t <= FINGER_SCROLL.VEL_WINDOW_MS);
+    if (s.length < 2) return;
+    const first = s[0];
+    const last = s[s.length - 1];
+    const dt = last.t - first.t;
+    if (dt <= 0) return;
+    let vx = -(last.x - first.x) / dt; // 指と逆向きにコンテンツが動く
+    let vy = -(last.y - first.y) / dt;
+    const sp = Math.hypot(vx, vy);
+    if (sp > FINGER_SCROLL.VEL_MAX) {
+      vx *= FINGER_SCROLL.VEL_MAX / sp;
+      vy *= FINGER_SCROLL.VEL_MAX / sp;
+    }
+    if (Math.hypot(vx, vy) < FINGER_SCROLL.V_MIN) return;
+    this.inertia = {
+      scroller: c.scroller,
+      surface: c.surface,
+      top: c.vTop,
+      left: c.vLeft,
+      vx,
+      vy,
+      last: t,
+      rafId: null,
+    };
+    this.inertia.rafId = this.raf(() => this.tick());
+  }
+
+  tick() {
+    const it = this.inertia;
+    if (!it) return;
+    it.rafId = null;
+    const t = this.now();
+    const dt = Math.min(FINGER_SCROLL.DT_MAX_MS, Math.max(0, t - it.last));
+    it.last = t;
+    const f = Math.exp(-FINGER_SCROLL.DECAY_PER_MS * dt);
+    it.vx *= f;
+    it.vy *= f;
+    const el = it.scroller;
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    const maxLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+    let nt = it.top + it.vy * dt;
+    let nl = it.left + it.vx * dt;
+    // 端到達した軸はその軸の速度を 0 にする
+    if (nt <= 0 || nt >= maxTop) {
+      nt = Math.min(maxTop, Math.max(0, nt));
+      it.vy = 0;
+    }
+    if (nl <= 0 || nl >= maxLeft) {
+      nl = Math.min(maxLeft, Math.max(0, nl));
+      it.vx = 0;
+    }
+    it.top = nt;
+    it.left = nl;
+    this.applyScroll(el, nt, nl, it.surface);
+    if (Math.hypot(it.vx, it.vy) < FINGER_SCROLL.V_MIN) {
+      this.stopInertia();
+      return;
+    }
+    it.rafId = this.raf(() => this.tick());
+  }
 }
 
 // ===========================================================================
@@ -1761,7 +2184,7 @@ class GoodNotesNotebookView extends TextFileView {
     this.buildAndRender();
 
     this.plugin.directWriteMode = true;
-    this.plugin.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
+    this.plugin.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
     this.plugin.refreshDockUI();
     this.updateAllCanvasInteractivity();
   }
@@ -2938,7 +3361,7 @@ class GoodNotesNotebookView extends TextFileView {
     pageDef.images.push(newImg);
 
     this.plugin.directWriteMode = true;
-    this.plugin.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
+    this.plugin.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
     this.plugin.directPenTool = "lasso";
     this.plugin.closeDockPopover();
     this.plugin.refreshDockUI();
@@ -3259,6 +3682,11 @@ class GoodNotesNotebookView extends TextFileView {
         }
       }
 
+      // v0.7.6: オートモードの指スクロール候補（引き受けたら描画処理へ進まない）
+      if (this.plugin.fingerScroll?.claim(e, canvas, "goodnotes", { strokeActive: activePointerId !== null })) {
+        this.plugin.noteInkDiagDown(e, "手書きノート", false, "指スクロール候補（自動モード）");
+        return;
+      }
       if (e.isPrimary === false && activePointerId !== null) {
         this.plugin.noteInkDiagDown(e, "手書きノート", false, "描画中の2本目の接触を破棄");
         return;
@@ -4334,7 +4762,14 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this.dockCollapsed = false;
     this.openPopover = null; // null | "pen" | "highlighter" | "eraser" | "lasso" | "shape" | "dockpos"
     this.directWriteMode = false;
-    this.inkScrollMode = false; // v0.7.5 T1: false=描画 / true=スクロール（セッション内のみ・永続化しない）
+    // v0.7.6 fix: 入力モードが "all"（指でも描く）なら初期値 "draw"、それ以外は "auto"。
+    // この時点では this.inputMode 未設定（getInputMode は "smart" 固定になる）ため、設定値を直接参照する resolveInitialInputMode() を使う。
+    let _initInputMode = "smart";
+    try {
+      _initInputMode = this.resolveInitialInputMode();
+    } catch (_) {}
+    this.inkMode = _initInputMode === "all" ? "draw" : "auto"; // v0.7.6: "auto"(既定: ペン描画+指スクロール) | "scroll"(閲覧) | "draw"(描画)。セッション内のみ・永続化しない
+    this.fingerScroll = new FingerScrollController(this); // v0.7.6: 指スクロールの一元コントローラ
     this.lastInkDiag = null; // v0.7.5 T2: 直近1ストロークの診断
     this.lastUiAction = null; // v0.7.5 T2: 最後に操作したドックUI要素
     this.directPenTool = "pen"; // "pen" | "eraser" | "lasso" | "shape" | "text" | "laser"
@@ -4432,11 +4867,13 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     this.onWindowResize = () => this.scheduleInkSync();
     window.addEventListener("resize", this.onWindowResize);
+    this.fingerScroll.attach(); // v0.7.6
 
     window.setTimeout(() => this.onWorkspaceChanged(), 400);
   }
 
   onunload() {
+    this.fingerScroll?.detach(); // v0.7.6
     this.teardownDockOverlayWatcher();
     this.cleanupUI();
     this.disconnectPageObserver({ flush: false });
@@ -4529,17 +4966,23 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       new Notice("編集モード中に使えます。先に「編集」をオンにしてください。");
       return;
     }
-    this.inkScrollMode = !this.inkScrollMode;
+    // v0.7.6: 循環 auto → scroll → draw → auto
+    const next = INK_MODE_NEXT[this.inkMode] || "auto";
+    this.inkMode = next;
+    this.fingerScroll?.onModeChange();
     this.closeDockPopover();
     // トグル直後の最初の1タッチから反映されるよう、同期で全 canvas に適用する
     this.updateAllInkCanvasInteractivity();
     this.refreshDockUI();
-    new Notice(
-      this.inkScrollMode
-        ? "スクロールモード: 指1本でページを動かせます（描画はできません）"
-        : "描画モード: 書き込みできます",
-      1800
-    );
+    new Notice(INK_MODE_NOTICE[next] || "", 1800);
+  }
+
+  // v0.7.6: 描画意図のある操作（ペン等のツール選択・編集ON）。scroll のときだけ draw へ戻し、auto は維持する。
+  onDrawIntent() {
+    if (this.inkMode === "scroll") {
+      this.inkMode = "draw";
+      this.fingerScroll?.onModeChange();
+    }
   }
 
   // ---- v0.7.5 T2: 直近1ストロークの診断記録（pointer ハンドラから呼ぶ） ----
@@ -4568,7 +5011,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       savedCount: null,
       savedStyle: null,
       tapeRevealed: !!this.tapeRevealed,
-      scrollMode: !!this.inkScrollMode,
+      scrollMode: this.inkMode === "scroll",
+      inkMode: this.inkMode,
     };
   }
 
@@ -4633,7 +5077,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       activeCanvasCount: canvases.length,
       canvases: details,
     };
-    summary.scrollMode = this.inkScrollMode;
+    summary.scrollMode = this.inkMode === "scroll";
+    summary.inkMode = this.inkMode;
+    summary.fingerScrollState = this.fingerScroll ? this.fingerScroll.state : null;
     summary.lastInkDiag = this.lastInkDiag;
     summary.lastUiAction = this.lastUiAction;
     console.log("[pdf-sketch-gemini] 描画診断:", summary);
@@ -4643,7 +5089,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       ? `pointer-events:${first.computedPointerEvents} / touch-action:${first.computedTouchAction} / bound:${first.inkBound}`
       : "active canvas なし";
     new Notice(
-      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: ${canvases.length}枚 (${firstMsg})\nモード: ${this.inkScrollMode ? "スクロール" : "描画"}\n${inkLine}`,
+      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: ${canvases.length}枚 (${firstMsg})\nモード: ${(INK_MODE_LABEL[this.inkMode] || this.inkMode)}\n${inkLine}`,
       15000
     );
   }
@@ -5130,11 +5576,11 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
     );
 
-    // 1b. 描画 / スクロール 明示切替（v0.7.5 T1。セッション内のみ・永続化しない）
+    // 1b. 自動 / 閲覧 / 描画 の3状態切替（v0.7.5 T1 → v0.7.6。セッション内のみ・永続化しない）
     this.dockScrollObj = makeMainBtn(
-      "pencil",
-      "描画",
-      "描画 / スクロール切替（現在: 描画）",
+      INK_MODE_ICON.auto,
+      INK_MODE_LABEL.auto,
+      INK_MODE_TITLE.auto,
       () => this.toggleInkScrollMode()
     );
     this.dockScrollObj.lbl.addClass("pdf-sketch-dock-scroll-label");
@@ -5156,7 +5602,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
         if (!alreadyActive) {
           this.directWriteMode = true;
-          this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
+          this.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
           this.directPenTool = "pen";
           this.directPenStyle = this.lastNonHighlighterStyle || "ballpen";
           this.openPopover = null;
@@ -5192,7 +5638,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
         if (!alreadyActive) {
           this.directWriteMode = true;
-          this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
+          this.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
           this.directPenTool = "pen";
           this.directPenStyle = "highlighter";
           this.openPopover = null;
@@ -5221,7 +5667,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         const alreadyActive = this.directWriteMode && this.directPenTool === "eraser";
         if (!alreadyActive) {
           this.directWriteMode = true;
-          this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
+          this.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
           this.directPenTool = "eraser";
           this.openPopover = null;
         } else {
@@ -5246,7 +5692,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         const alreadyActive = this.directWriteMode && this.directPenTool === "shape";
         if (!alreadyActive) {
           this.directWriteMode = true;
-          this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
+          this.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
           this.directPenTool = "shape";
           this.openPopover = null;
         } else {
@@ -5274,7 +5720,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           return;
         }
         this.directWriteMode = true;
-        this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
+        this.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
         this.directPenTool = "text";
         this.openPopover = null;
         this.refreshDockUI();
@@ -5310,7 +5756,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           return;
         }
         this.directWriteMode = true;
-        this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
+        this.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
         this.directPenTool = "laser";
         this.openPopover = null;
         this.refreshDockUI();
@@ -5350,7 +5796,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         const alreadyActive = this.directWriteMode && this.directPenTool === "lasso";
         if (!alreadyActive) {
           this.directWriteMode = true;
-          this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
+          this.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
           this.directPenTool = "lasso";
           this.openPopover = null;
         } else {
@@ -5451,7 +5897,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         if (!this.getActiveTargetKind()) return;
         this.directBaseColor = c;
         this.directWriteMode = true;
-        this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
+        this.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
         this.directPenTool = "pen";
         this.directPenStyle = this.lastNonHighlighterStyle || "ballpen";
         this.refreshDockUI();
@@ -5905,7 +6351,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         b.onclick = () => {
           this.shapeType = sh.id;
           this.directWriteMode = true;
-          this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
+          this.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
           this.directPenTool = "shape";
           this.renderDockPopover();
         };
@@ -5948,24 +6394,21 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       this.openPopover = null;
     }
 
-    // v0.7.5 T1: 編集モードでなければスクロールモードは意味を持たない（編集に入り直すと常に描画から開始）
-    if (!this.directWriteMode && this.inkScrollMode) {
-      this.inkScrollMode = false;
+    // v0.7.6: 編集モードでなければ閲覧(scroll)は意味を持たない → 既定の auto に戻す（draw は維持）
+    if (!this.directWriteMode && this.inkMode === "scroll") {
+      this.inkMode = "auto";
+      this.fingerScroll?.onModeChange();
       this.updateAllInkCanvasInteractivity();
     }
     if (this.dockScrollObj) {
-      const scrolling = supported && this.directWriteMode && this.inkScrollMode;
-      setIconWithFallback(this.dockScrollObj.ic, scrolling ? "hand" : "pencil", 17);
-      this.dockScrollObj.lbl.setText(scrolling ? "スクロール" : "描画");
-      this.dockScrollObj.btn.setAttribute(
-        "title",
-        scrolling
-          ? "現在: スクロール（タップで描画に切替。指1本でPDFを動かせます）"
-          : "現在: 描画（タップでスクロールに切替）"
-      );
-      this.dockScrollObj.btn.toggleClass("is-dimmed", !supported || !this.directWriteMode);
-      this.dockScrollObj.btn.toggleClass("is-active", supported && this.directWriteMode && !scrolling);
-      this.dockScrollObj.btn.toggleClass("is-scroll-mode", scrolling);
+      const mode = this.inkMode;
+      setIconWithFallback(this.dockScrollObj.ic, INK_MODE_ICON[mode] || "pencil", 17);
+      this.dockScrollObj.lbl.setText(INK_MODE_LABEL[mode] || "自動");
+      this.dockScrollObj.btn.setAttribute("title", INK_MODE_TITLE[mode] || "");
+      const editing = supported && this.directWriteMode;
+      this.dockScrollObj.btn.toggleClass("is-dimmed", !editing);
+      this.dockScrollObj.btn.toggleClass("is-active", editing && mode === "draw");
+      this.dockScrollObj.btn.toggleClass("is-scroll-mode", editing && mode === "scroll");
     }
 
     if (this.dockModeObj) {
@@ -6237,6 +6680,21 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       if (fallback) return fallback;
     }
     return root;
+  }
+
+  // v0.7.6: 指スクロール用に、canvas が属する PDF のスクロール要素を解決する（既存の解決機構を再利用）。
+  // 優先: ① onPdfScroll の監視対象（同じ leaf 内） ② getPdfScrollContainer の結果（確認済みのもの） ③ 同 leaf 内の既知コンテナ。
+  resolvePdfScrollEl(canvas) {
+    const leaf = canvas?.closest?.(".workspace-leaf-content") || null;
+    const obs = this.observedScrollEl;
+    if (obs && leaf && leaf.contains(obs)) return obs;
+    const root = leaf?.querySelector?.(".pdfViewer, .pdf-container") || leaf || this.getActivePdfRoot();
+    const pageEl = canvas?.closest?.(".page[data-page-number], .page") || null;
+    if (root) {
+      const el = this.getPdfScrollContainer(root, pageEl);
+      if (el && el !== root && this.isConfirmedPdfScrollContainer(el)) return el;
+    }
+    return leaf?.querySelector?.(".pdf-viewer-container, #viewerContainer") || null;
   }
 
   isConfirmedPdfScrollContainer(el) {
@@ -6755,7 +7213,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     });
 
     this.directWriteMode = true;
-    this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
+    this.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
     this.directPenTool = "lasso";
     this.closeDockPopover();
     this.refreshDockUI();
@@ -7153,8 +7611,10 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   //  閲覧モード / 編集×スクロールモード: pointer-events:none + touch-action:auto（下層のネイティブスクロールへ透過）
   //  編集×描画モード: pointer-events:auto + touch-action:none（従来動作）
   getCanvasInteractivity() {
-    const writing = !!this.directWriteMode && !this.inkScrollMode;
+    // v0.7.6: auto と draw は pointer-events:auto + touch-action:none、scroll は none + auto
+    const writing = !!this.directWriteMode && this.inkMode !== "scroll";
     return {
+      mode: this.inkMode,
       writing,
       pointerEvents: writing ? "auto" : "none",
       touchAction: writing ? "none" : "auto",
@@ -7903,6 +8363,11 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         }
       }
 
+      // v0.7.6: オートモードの指スクロール候補（引き受けたら描画処理へ進まない）
+      if (this.fingerScroll?.claim(e, activeCanvas, "pdf", { strokeActive: activePointerId !== null })) {
+        this.noteInkDiagDown(e, "PDF", false, "指スクロール候補（自動モード）");
+        return;
+      }
       if (e.isPrimary === false && activePointerId !== null) {
         this.noteInkDiagDown(e, "PDF", false, "描画中の2本目の接触を破棄");
         return;
@@ -8597,7 +9062,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     });
 
     this.directWriteMode = true;
-    this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
+    this.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
     this.directPenTool = "lasso";
     this.closeDockPopover();
     this.refreshDockUI();
@@ -9350,6 +9815,11 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         }
       }
 
+      // v0.7.6: オートモードの指スクロール候補（引き受けたら描画処理へ進まない）
+      if (this.fingerScroll?.claim(e, activeCanvas, "md", { strokeActive: activePointerId !== null })) {
+        this.noteInkDiagDown(e, "Markdown", false, "指スクロール候補（自動モード）");
+        return;
+      }
       if (e.isPrimary === false && activePointerId !== null) {
         this.noteInkDiagDown(e, "Markdown", false, "描画中の2本目の接触を破棄");
         return;
@@ -10150,7 +10620,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         pageDef.strokes.push(s);
       }
       this.directWriteMode = true;
-      this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
+      this.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
       this.directPenTool = "lasso";
       this.closeDockPopover();
       this.refreshDockUI();
@@ -10198,7 +10668,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         inkData.pages[pageNumber].push(s);
       }
       this.directWriteMode = true;
-      this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
+      this.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
       this.directPenTool = "lasso";
       this.closeDockPopover();
       this.refreshDockUI();
@@ -10240,7 +10710,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         data.strokes.push(s);
       }
       this.directWriteMode = true;
-      this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
+      this.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
       this.directPenTool = "lasso";
       this.closeDockPopover();
       this.refreshDockUI();
@@ -10514,7 +10984,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     await leaf.openFile(createdFile);
 
     this.directWriteMode = true;
-    this.inkScrollMode = false; // v0.7.5 T1: 描画意図のある操作は描画モードへ戻す
+    this.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
     this.refreshDockUI();
     new Notice(`手書きノートを作成しました: ${createdFile.path}`);
   }
@@ -12194,6 +12664,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     await this.saveData(this.settings);
   }
 };
+// v0.7.6: 単体テスト用に公開（Obsidian はクラス本体のみ使用する）
+module.exports.FingerScrollController = FingerScrollController;
+module.exports.FINGER_SCROLL = FINGER_SCROLL;
 
 // ===========================================================================
 // Vault 内テンプレート選択モーダル（PDF・画像）
