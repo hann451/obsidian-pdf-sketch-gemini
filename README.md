@@ -25,6 +25,11 @@ iPad（Apple Pencil）および PC の Obsidian で動作する、PDF 手書き�
 3. コミュニティプラグイン一覧から **pdf-sketch-gemini** を有効化します。
 4. プラグイン設定画面で、Google AI Studio で取得した **Gemini API キー** を入力します。
 
+## 日本語ガイド
+
+- 画面と使い心地の紹介（無料記事）: https://note.com/hann451/n/n5adabc534377
+- 導入・Gemini連携・おすすめ設定の手順ガイド（有料記事・200円）: https://note.com/hann451/n/n9d858d912a72
+
 ## セキュリティ上の注意
 
 - 入力した Gemini API キーはローカル環境の設定ファイル（`data.json`）にのみ保存されます。
