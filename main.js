@@ -1716,6 +1716,7 @@ class FingerScrollController {
     this.cooldownUntil = 0;
     this.cand = null;
     this.lastClaimDiag = "";
+    this.lastPointerDownDiag = "";
     this.lastExplicitScroller = null;
     this.inertia = null;
     this._attached = false;
@@ -1855,6 +1856,15 @@ class FingerScrollController {
   onPointerDown(e) {
     // 任意の pointerdown で慣性を止める
     this.stopInertia();
+    const target = e?.target;
+    const tagName = typeof target?.tagName === "string" ? target.tagName : "?";
+    const targetClass =
+      typeof target?.className === "string"
+        ? target.className
+        : typeof target?.className?.baseVal === "string"
+          ? target.className.baseVal
+          : "";
+    this.lastPointerDownDiag = `target=${tagName}${targetClass ? `.${targetClass.slice(0, 60)}` : ""} type=${e?.pointerType || "?"} w=${e?.width ?? "?"} h=${e?.height ?? "?"} at=${Date.now()}`;
     if (!e || e.pointerType === "mouse") return;
     const t = this.now();
     this.pruneStale(t);
@@ -3698,8 +3708,14 @@ class GoodNotesNotebookView extends TextFileView {
     );
 
     canvas.addEventListener("pointerdown", (e) => {
-      if (!this.plugin.directWriteMode) return;
-      if (activePointerId !== null) return;
+      if (!this.plugin.directWriteMode) {
+        this.plugin.lastHandlerDiag = "handnote:早期終了:編集OFF";
+        return;
+      }
+      if (activePointerId !== null) {
+        this.plugin.lastHandlerDiag = "handnote:早期終了:描画中ポインタあり";
+        return;
+      }
 
       if (this.selection && this.selection.pageIndex === entry.idx) {
         const rect = canvas.getBoundingClientRect();
@@ -3718,6 +3734,7 @@ class GoodNotesNotebookView extends TextFileView {
           hitPt.y * hHit
         );
         if (hit) {
+          this.plugin.lastHandlerDiag = "handnote:選択ボックス操作";
           this.plugin.closeDockPopover();
           e.preventDefault();
           e.stopPropagation();
@@ -3772,6 +3789,7 @@ class GoodNotesNotebookView extends TextFileView {
       }
 
       // v0.7.6: オートモードの指スクロール候補（引き受けたら描画処理へ進まない）
+      this.plugin.lastHandlerDiag = "handnote:claim到達";
       if (this.plugin.fingerScroll?.claim(e, canvas, "goodnotes", { strokeActive: activePointerId !== null })) {
         this.plugin.noteInkDiagDown(e, "手書きノート", false, "指スクロール候補（自動モード）");
         return;
@@ -4860,6 +4878,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this.inkMode = _initInputMode === "all" ? "draw" : "auto"; // v0.7.6: "auto"(既定: ペン描画+指スクロール) | "scroll"(閲覧) | "draw"(描画)。セッション内のみ・永続化しない
     this.fingerScroll = new FingerScrollController(this); // v0.7.6: 指スクロールの一元コントローラ
     this.lastInkDiag = null; // v0.7.5 T2: 直近1ストロークの診断
+    this.lastHandlerDiag = ""; // v0.7.10: 直近 pointerdown ハンドラの到達/早期終了診断
     this.lastUiAction = null; // v0.7.5 T2: 最後に操作したドックUI要素
     this.directPenTool = "pen"; // "pen" | "eraser" | "lasso" | "shape" | "text" | "laser"
     this.directPenStyle = "ballpen"; // "ballpen" | "fountain" | "highlighter" | "dashed" | "tape"
@@ -5226,7 +5245,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       ? `pointer-events:${first.computedPointerEvents} / touch-action:${first.computedTouchAction} / bound:${first.inkBound}`
       : "active canvas なし";
     new Notice(
-      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: ${canvases.length}枚 (${firstMsg})\ncanvas: ${canvasLine}\n${detailCopyStatus}\nモード: ${(INK_MODE_LABEL[this.inkMode] || this.inkMode)}\n指スクロール: ${this.fingerScroll?.lastClaimDiag || "(未記録)"}\n${inkLine}`,
+      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: ${canvases.length}枚 (${firstMsg})\ncanvas: ${canvasLine}\n${detailCopyStatus}\nモード: ${(INK_MODE_LABEL[this.inkMode] || this.inkMode)}\n指スクロール: ${this.fingerScroll?.lastClaimDiag || "(未記録)"}\n直近タッチ: ${this.fingerScroll?.lastPointerDownDiag || "(未記録)"}\nハンドラ: ${this.lastHandlerDiag || "(未到達)"}\n${inkLine}`,
       15000
     );
   }
@@ -8423,11 +8442,20 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     );
 
     activeCanvas.addEventListener("pointerdown", (e) => {
-      if (!this.directWriteMode) return;
-      if (activePointerId !== null) return;
+      if (!this.directWriteMode) {
+        this.lastHandlerDiag = "pdf:早期終了:編集OFF";
+        return;
+      }
+      if (activePointerId !== null) {
+        this.lastHandlerDiag = "pdf:早期終了:描画中ポインタあり";
+        return;
+      }
 
       const info = getPageInfo();
-      if (!info) return;
+      if (!info) {
+        this.lastHandlerDiag = "pdf:早期終了:ページ情報なし";
+        return;
+      }
 
       if (canvas._pdfSelection?.boundsNorm) {
         const rect = activeCanvas.getBoundingClientRect();
@@ -8446,6 +8474,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           hitPt.y * hHit
         );
         if (hit) {
+          this.lastHandlerDiag = "pdf:選択ボックス操作";
           this.closeDockPopover();
           e.preventDefault();
           e.stopPropagation();
@@ -8501,6 +8530,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
 
       // v0.7.6: オートモードの指スクロール候補（引き受けたら描画処理へ進まない）
+      this.lastHandlerDiag = "pdf:claim到達";
       if (this.fingerScroll?.claim(e, activeCanvas, "pdf", { strokeActive: activePointerId !== null })) {
         this.noteInkDiagDown(e, "PDF", false, "指スクロール候補（自動モード）");
         return;
@@ -9885,11 +9915,20 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     );
 
     activeCanvas.addEventListener("pointerdown", (e) => {
-      if (!this.directWriteMode) return;
-      if (activePointerId !== null) return;
+      if (!this.directWriteMode) {
+        this.lastHandlerDiag = "md:早期終了:編集OFF";
+        return;
+      }
+      if (activePointerId !== null) {
+        this.lastHandlerDiag = "md:早期終了:描画中ポインタあり";
+        return;
+      }
 
       const info = getMdInfo();
-      if (!info) return;
+      if (!info) {
+        this.lastHandlerDiag = "md:早期終了:ページ情報なし";
+        return;
+      }
 
       if (canvas._mdSelection?.boundsPx) {
         const rect = activeCanvas.getBoundingClientRect();
@@ -9902,6 +9941,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           hitPt.yPx
         );
         if (hit) {
+          this.lastHandlerDiag = "md:選択ボックス操作";
           this.closeDockPopover();
           e.preventDefault();
           e.stopPropagation();
@@ -9953,6 +9993,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
 
       // v0.7.6: オートモードの指スクロール候補（引き受けたら描画処理へ進まない）
+      this.lastHandlerDiag = "md:claim到達";
       if (this.fingerScroll?.claim(e, activeCanvas, "md", { strokeActive: activePointerId !== null })) {
         this.noteInkDiagDown(e, "Markdown", false, "指スクロール候補（自動モード）");
         return;
