@@ -1717,6 +1717,7 @@ class FingerScrollController {
     this.cand = null;
     this.lastClaimDiag = "";
     this.lastPointerDownDiag = "";
+    this.lastScrollSessionDiag = "";
     this.lastExplicitScroller = null;
     this.inertia = null;
     this._attached = false;
@@ -1812,29 +1813,43 @@ class FingerScrollController {
   }
 
   /** 候補/実行中スクロールを破棄。rewind 条件を満たす場合のみ開始位置へ巻き戻し、それ以外は現在位置で確定。 */
-  cancelCandidate({ rewind = false, t = this.now() } = {}) {
+  cancelCandidate({ rewind = false, reason = "reset", t = this.now() } = {}) {
     const c = this.cand;
     if (!c) return;
     this.flushCandidateScroll(c);
     this.cand = null;
     this.releaseCapture(c);
     if (rewind && this.canRewind(c, t)) {
-      this.applyScroll(c.scroller, c.startTop, c.startLeft, c.surface);
+      this.applyCandidateScroll(c, c.startTop, c.startLeft);
     }
+    this.recordCandidateDiag(c, reason);
+  }
+
+  applyCandidateScroll(c, top, left) {
+    if (!c) return;
+    c.applyCount++;
+    this.applyScroll(c.scroller, top, left, c.surface);
+  }
+
+  recordCandidateDiag(c, reason) {
+    if (!c) return;
+    const started = c.scrollStartTop !== null;
+    const moved = started ? Math.round(c.scroller.scrollTop - c.scrollStartTop) : 0;
+    this.lastScrollSessionDiag = `開始=${started ? "有" : "無"} 適用=${c.applyCount}回 移動=${moved}px 終了=${reason} キャプチャ喪失=${c.captureLost ? "有" : "無"}`;
   }
 
   flushCandidateScroll(c) {
     if (!c || c.scrollRafId === null) return;
     this.caf(c.scrollRafId);
     c.scrollRafId = null;
-    this.applyScroll(c.scroller, c.vTop, c.vLeft, c.surface);
+    this.applyCandidateScroll(c, c.vTop, c.vLeft);
   }
 
   scheduleCandidateScroll(c) {
     if (c.scrollRafId !== null) return;
     c.scrollRafId = this.raf(() => {
       c.scrollRafId = null;
-      if (this.cand === c) this.applyScroll(c.scroller, c.vTop, c.vLeft, c.surface);
+      if (this.cand === c) this.applyCandidateScroll(c, c.vTop, c.vLeft);
     });
   }
 
@@ -1874,12 +1889,12 @@ class FingerScrollController {
     if (penLike) this.penIds.add(id);
     // ペン的ポインタ: 条件を満たす場合のみ巻き戻し、触れている全ポインタを抑制対象に登録
     if (penLike) {
-      this.cancelCandidate({ rewind: true, t });
+      this.cancelCandidate({ rewind: true, reason: "巻き戻し", t });
       for (const k of this.touching.keys()) this.suppressed.add(k);
     }
     // 2本目以降: 候補/実行中をキャンセルし、全ポインタが離れるまで候補化しない
     if (this.touching.size > 1) {
-      this.cancelCandidate({ rewind: true, t });
+      this.cancelCandidate({ rewind: true, reason: "巻き戻し", t });
       this.multiBlock = true;
     }
   }
@@ -1900,6 +1915,7 @@ class FingerScrollController {
       if (Math.hypot(dx, dy) <= FINGER_SCROLL.MOVE_START_PX) return;
       c.scrolling = true;
       c.scrollStartAt = t;
+      c.scrollStartTop = c.scroller.scrollTop;
       c.maxTop = Math.max(0, c.scroller.scrollHeight - c.scroller.clientHeight);
       c.maxLeft = Math.max(0, c.scroller.scrollWidth - c.scroller.clientWidth);
       // v0.7.6 fix: setPointerCapture は pending→scrolling 確定（8px超）時に行う。失敗してもスクロールは継続。
@@ -1935,6 +1951,10 @@ class FingerScrollController {
       this.flushCandidateScroll(c);
       this.cand = null;
       this.releaseCapture(c);
+      this.recordCandidateDiag(
+        c,
+        c.captureLost ? "lostcapture継続" : e.type === "pointercancel" ? "cancel" : "up"
+      );
       // pointercancel では慣性へ移行せず全停止
       if (e.type !== "pointercancel" && c.scrolling) this.maybeStartInertia(c, t);
     }
@@ -1947,9 +1967,13 @@ class FingerScrollController {
   onLostPointerCapture(e) {
     const c = this.cand;
     if (!c || !e || e.pointerId !== c.id) return;
-    // 慣性へ移行せず全停止（pointerup 後は cand が既に null なので影響しない）
     this.flushCandidateScroll(c);
+    if (this.touching.has(c.id)) {
+      c.captureLost = true;
+      return;
+    }
     this.cand = null;
+    this.recordCandidateDiag(c, "lostcapture継続");
   }
 
   // ---- 面の pointerdown ハンドラから呼ぶ: 指スクロール候補として引き受けるか ----
@@ -2032,7 +2056,10 @@ class FingerScrollController {
       lastMoveT: t,
       scrolling: false,
       scrollStartAt: 0,
+      scrollStartTop: null,
       captured: false,
+      captureLost: false,
+      applyCount: 0,
       maxTop: 0,
       maxLeft: 0,
       scrollRafId: null,
@@ -5245,7 +5272,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       ? `pointer-events:${first.computedPointerEvents} / touch-action:${first.computedTouchAction} / bound:${first.inkBound}`
       : "active canvas なし";
     new Notice(
-      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: ${canvases.length}枚 (${firstMsg})\ncanvas: ${canvasLine}\n${detailCopyStatus}\nモード: ${(INK_MODE_LABEL[this.inkMode] || this.inkMode)}\n指スクロール: ${this.fingerScroll?.lastClaimDiag || "(未記録)"}\n直近タッチ: ${this.fingerScroll?.lastPointerDownDiag || "(未記録)"}\nハンドラ: ${this.lastHandlerDiag || "(未到達)"}\n${inkLine}`,
+      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: ${canvases.length}枚 (${firstMsg})\ncanvas: ${canvasLine}\n${detailCopyStatus}\nモード: ${(INK_MODE_LABEL[this.inkMode] || this.inkMode)}\n指スクロール: ${this.fingerScroll?.lastClaimDiag || "(未記録)"}\nスクロール結果: ${this.fingerScroll?.lastScrollSessionDiag || "(未記録)"}\n直近タッチ: ${this.fingerScroll?.lastPointerDownDiag || "(未記録)"}\nハンドラ: ${this.lastHandlerDiag || "(未到達)"}\n${inkLine}`,
       15000
     );
   }
