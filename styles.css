@@ -1,6 +1,6 @@
 /* ===== フローティング・ショートカットドック（GoodNotes風・上下左右配置対応） ===== */
 :root {
-  --pdf-sketch-dock-top-offset: 104px;
+  --pdf-sketch-dock-top-offset: 172px;
 }
 
 .pdf-sketch-dock {
@@ -174,7 +174,7 @@
 }
 
 .pdf-sketch-dock.is-pos-left {
-  left: calc(10px + env(safe-area-inset-left, 0px));
+  left: calc(4px + env(safe-area-inset-left, 0px));
   right: auto;
   top: 50%;
   bottom: auto;
@@ -184,7 +184,7 @@
 }
 
 .pdf-sketch-dock.is-pos-top {
-  top: calc(var(--pdf-sketch-dock-top-offset, 104px) + env(safe-area-inset-top, 0px));
+  top: calc(var(--pdf-sketch-dock-top-offset, 172px) + env(safe-area-inset-top, 0px));
   bottom: auto;
   left: 50%;
   right: auto;
@@ -262,6 +262,16 @@
 .pdf-sketch-dock.is-pos-bottom .pdf-sketch-dock-subbar {
   width: 268px;
   max-width: 94vw;
+}
+
+.pdf-sketch-dock.is-pos-top .pdf-sketch-dock-subbar {
+  max-height: calc(100vh - 216px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  max-height: min(calc(100vh - 216px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)), 42vh);
+  max-height: calc(100dvh - 216px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  max-height: min(calc(100dvh - 216px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)), 42dvh);
+}
+
+.pdf-sketch-dock.is-pos-bottom .pdf-sketch-dock-subbar {
   max-height: calc(100vh - 148px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
   max-height: min(calc(100vh - 148px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)), 42vh);
   max-height: calc(100dvh - 148px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
@@ -291,7 +301,7 @@
 }
 
 .pdf-sketch-dock.is-collapsed.is-pos-left {
-  left: calc(var(--pdf-sketch-collapse-gap, 12px) + env(safe-area-inset-left, 0px));
+  left: calc(4px + env(safe-area-inset-left, 0px));
   right: auto;
 }
 
