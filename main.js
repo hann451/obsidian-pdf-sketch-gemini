@@ -1991,7 +1991,15 @@ class FingerScrollController {
               .join("")
           : "";
       const label = id || classes || (el.tagName ? el.tagName.toLowerCase() : "要素");
-      return `${label} ${el.scrollHeight}/${el.clientHeight}`;
+      let overflowY = "?";
+      try {
+        const cs =
+          this.target && typeof this.target.getComputedStyle === "function"
+            ? this.target.getComputedStyle(el)
+            : null;
+        if (cs) overflowY = cs.overflowY || "?";
+      } catch (_) {}
+      return `${label} ${el.scrollHeight}/${el.clientHeight} ov=${overflowY}`;
     };
     if (!scroller) {
       this.lastClaimDiag = this.lastExplicitScroller
@@ -2040,7 +2048,17 @@ class FingerScrollController {
           : null;
     }
     this.lastExplicitScroller = explicit;
-    if (explicit && FingerScrollController.isOverflowing(explicit)) return explicit;
+    if (explicit && FingerScrollController.isOverflowing(explicit)) {
+      let cs = null;
+      try {
+        cs =
+          this.target && typeof this.target.getComputedStyle === "function"
+            ? this.target.getComputedStyle(explicit)
+            : null;
+      } catch (_) {}
+      const isScrollStyle = (v) => v === "auto" || v === "scroll" || v === "overlay";
+      if (!cs || isScrollStyle(cs.overflowY) || isScrollStyle(cs.overflowX)) return explicit;
+    }
     return this.findScrollableAncestor(canvas);
   }
 
