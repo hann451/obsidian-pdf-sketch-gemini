@@ -1814,11 +1814,27 @@ class FingerScrollController {
   cancelCandidate({ rewind = false, t = this.now() } = {}) {
     const c = this.cand;
     if (!c) return;
+    this.flushCandidateScroll(c);
     this.cand = null;
     this.releaseCapture(c);
     if (rewind && this.canRewind(c, t)) {
       this.applyScroll(c.scroller, c.startTop, c.startLeft, c.surface);
     }
+  }
+
+  flushCandidateScroll(c) {
+    if (!c || c.scrollRafId === null) return;
+    this.caf(c.scrollRafId);
+    c.scrollRafId = null;
+    this.applyScroll(c.scroller, c.vTop, c.vLeft, c.surface);
+  }
+
+  scheduleCandidateScroll(c) {
+    if (c.scrollRafId !== null) return;
+    c.scrollRafId = this.raf(() => {
+      c.scrollRafId = null;
+      if (this.cand === c) this.applyScroll(c.scroller, c.vTop, c.vLeft, c.surface);
+    });
   }
 
   // ---- window レベルのポインタ追跡 ----
@@ -1874,6 +1890,8 @@ class FingerScrollController {
       if (Math.hypot(dx, dy) <= FINGER_SCROLL.MOVE_START_PX) return;
       c.scrolling = true;
       c.scrollStartAt = t;
+      c.maxTop = Math.max(0, c.scroller.scrollHeight - c.scroller.clientHeight);
+      c.maxLeft = Math.max(0, c.scroller.scrollWidth - c.scroller.clientWidth);
       // v0.7.6 fix: setPointerCapture は pending→scrolling 確定（8px超）時に行う。失敗してもスクロールは継続。
       try {
         c.canvas?.setPointerCapture?.(c.id);
@@ -1882,11 +1900,17 @@ class FingerScrollController {
       // 既存のタップ系ジェスチャ認識器（2本指Undo/3本指Redo）がこの接触を数えないよう共有
       if (c.canvas) c.canvas._fingerScrollTouched = true;
     }
-    const maxTop = Math.max(0, c.scroller.scrollHeight - c.scroller.clientHeight);
-    const maxLeft = Math.max(0, c.scroller.scrollWidth - c.scroller.clientWidth);
-    c.vTop = Math.min(maxTop, Math.max(0, c.startTop - dy));
-    c.vLeft = Math.min(maxLeft, Math.max(0, c.startLeft - dx));
-    this.applyScroll(c.scroller, c.vTop, c.vLeft, c.surface);
+    const requestedTop = c.startTop - dy;
+    const requestedLeft = c.startLeft - dx;
+    if (dy < 0 && requestedTop >= c.maxTop) {
+      c.maxTop = Math.max(0, c.scroller.scrollHeight - c.scroller.clientHeight);
+    }
+    if (dx < 0 && requestedLeft >= c.maxLeft) {
+      c.maxLeft = Math.max(0, c.scroller.scrollWidth - c.scroller.clientWidth);
+    }
+    c.vTop = Math.min(c.maxTop, Math.max(0, requestedTop));
+    c.vLeft = Math.min(c.maxLeft, Math.max(0, requestedLeft));
+    this.scheduleCandidateScroll(c);
   }
 
   onPointerUp(e) {
@@ -1898,6 +1922,7 @@ class FingerScrollController {
     if (this.penIds.delete(id)) this.cooldownUntil = t + FINGER_SCROLL.COOLDOWN_MS;
     const c = this.cand;
     if (c && c.id === id) {
+      this.flushCandidateScroll(c);
       this.cand = null;
       this.releaseCapture(c);
       // pointercancel では慣性へ移行せず全停止
@@ -1913,6 +1938,7 @@ class FingerScrollController {
     const c = this.cand;
     if (!c || !e || e.pointerId !== c.id) return;
     // 慣性へ移行せず全停止（pointerup 後は cand が既に null なので影響しない）
+    this.flushCandidateScroll(c);
     this.cand = null;
   }
 
@@ -1989,6 +2015,9 @@ class FingerScrollController {
       scrolling: false,
       scrollStartAt: 0,
       captured: false,
+      maxTop: 0,
+      maxLeft: 0,
+      scrollRafId: null,
     };
     this.lastClaimDiag = `候補登録 scroller=${describeScroller(scroller)}${contactSize(e)}`;
     return true;
@@ -5083,7 +5112,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     ].join(" | ");
   }
 
-  diagnosePdfInkDrawing() {
+  async diagnosePdfInkDrawing() {
     const kind = this.getActiveTargetKind() || "none";
     const mode = this.getInputMode();
     let selector =
@@ -5110,12 +5139,51 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         size: `${c.clientWidth}x${c.clientHeight}`,
       };
     });
+    const layerSelectors = [
+      ["active", "canvas.pdf-direct-active-canvas, canvas.gnote-active-canvas, canvas.md-direct-active-canvas"],
+      ["ink", "canvas.pdf-direct-ink-canvas, canvas.gnote-ink-canvas, canvas.md-direct-ink-canvas"],
+      ["img", "canvas.pdf-direct-img-canvas, canvas.gnote-img-canvas, canvas.md-direct-img-canvas"],
+    ];
+    const layerTotals = {
+      active: { count: 0, pixels: 0 },
+      ink: { count: 0, pixels: 0 },
+      img: { count: 0, pixels: 0 },
+    };
+    const canvasDetails = [];
+    const activeLeaf = document.querySelector(".workspace-leaf.mod-active");
+    if (activeLeaf) {
+      for (const [layer, layerSelector] of layerSelectors) {
+        for (const c of activeLeaf.querySelectorAll(layerSelector)) {
+          const pixels = c.width * c.height;
+          if (pixels > 0) {
+            layerTotals[layer].count++;
+            layerTotals[layer].pixels += pixels;
+          }
+          const page = c.closest(".page");
+          canvasDetails.push({
+            layer,
+            page: page?.getAttribute("data-page-number") || page?.dataset?.pageNumber || "?",
+            width: c.width,
+            height: c.height,
+            pixels,
+          });
+        }
+      }
+    }
+    const totalPixels = layerTotals.active.pixels + layerTotals.ink.pixels + layerTotals.img.pixels;
+    const canvasLine = [
+      `active ${layerTotals.active.count}枚/${(layerTotals.active.pixels / 1e6).toFixed(1)}Mpx`,
+      `ink ${layerTotals.ink.count}枚/${(layerTotals.ink.pixels / 1e6).toFixed(1)}Mpx`,
+      `img ${layerTotals.img.count}枚/${(layerTotals.img.pixels / 1e6).toFixed(1)}Mpx`,
+      `合計${(totalPixels / 1e6).toFixed(1)}Mpx≈${Math.round((totalPixels * 4) / (1024 * 1024))}MB`,
+    ].join(" ");
     const summary = {
       kind,
       directWriteMode: this.directWriteMode,
       inputMode: mode,
       tool: this.directPenTool,
       penStyle: this.directPenStyle,
+      canvas: canvasLine,
       activeCanvasCount: canvases.length,
       canvases: details,
     };
@@ -5125,13 +5193,22 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     summary.lastInkDiag = this.lastInkDiag;
     summary.lastUiAction = this.lastUiAction;
     console.log("[pdf-sketch-gemini] 描画診断:", summary);
+    console.log("[pdf-sketch-gemini] canvas ページ別内訳:", canvasDetails);
+    let detailCopyStatus = "詳細はコンソール";
+    try {
+      if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+        throw new Error("clipboard unavailable");
+      }
+      await navigator.clipboard.writeText(JSON.stringify(canvasDetails, null, 2));
+      detailCopyStatus = "詳細コピー済み";
+    } catch (_) {}
     const inkLine = this.formatInkDiagLine();
     const first = details[0];
     const firstMsg = first
       ? `pointer-events:${first.computedPointerEvents} / touch-action:${first.computedTouchAction} / bound:${first.inkBound}`
       : "active canvas なし";
     new Notice(
-      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: ${canvases.length}枚 (${firstMsg})\nモード: ${(INK_MODE_LABEL[this.inkMode] || this.inkMode)}\n指スクロール: ${this.fingerScroll?.lastClaimDiag || "(未記録)"}\n${inkLine}`,
+      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: ${canvases.length}枚 (${firstMsg})\ncanvas: ${canvasLine}\n${detailCopyStatus}\nモード: ${(INK_MODE_LABEL[this.inkMode] || this.inkMode)}\n指スクロール: ${this.fingerScroll?.lastClaimDiag || "(未記録)"}\n${inkLine}`,
       15000
     );
   }
