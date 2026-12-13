@@ -82,6 +82,51 @@ const DOCK_POSITION_LABELS = {
   left: "左",
   top: "上",
 };
+const DOCK_SNAP_HYSTERESIS_PX = 24;
+const DOCK_DRAG_THRESHOLD_PX = 6;
+
+function resolveNearestDockEdge(
+  x,
+  y,
+  viewportWidth,
+  viewportHeight,
+  currentEdge = null,
+  hysteresis = DOCK_SNAP_HYSTERESIS_PX
+) {
+  const fallback = DOCK_POSITIONS.includes(currentEdge) ? currentEdge : "top";
+  const vw = Number(viewportWidth);
+  const vh = Number(viewportHeight);
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(vw) ||
+    !Number.isFinite(vh) ||
+    vw <= 0 ||
+    vh <= 0
+  ) {
+    return fallback;
+  }
+  const margin = Number.isFinite(hysteresis) && hysteresis > 0 ? hysteresis : 0;
+  const dists = {
+    top: y,
+    bottom: vh - y,
+    left: x,
+    right: vw - x,
+  };
+  let bestEdge = DOCK_POSITIONS[0];
+  let bestDist = dists[bestEdge];
+  for (let i = 1; i < DOCK_POSITIONS.length; i++) {
+    const edge = DOCK_POSITIONS[i];
+    if (dists[edge] < bestDist) {
+      bestDist = dists[edge];
+      bestEdge = edge;
+    }
+  }
+  if (DOCK_POSITIONS.includes(currentEdge) && dists[currentEdge] - bestDist <= margin) {
+    return currentEdge;
+  }
+  return bestEdge;
+}
 const DOCK_TOOLS = [
   { id: "mode", label: "編集 / 閲覧" },
   { id: "scroll", label: "自動 / スクロール / 描画" },
@@ -4914,6 +4959,13 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     // GoodNotes風 ツール状態
     this.dockEl = null;
     this.dockPosBtn = null;
+    this.dockMainEl = null;
+    this._dockResizeObserver = null;
+    this._dockPosRaf1 = null;
+    this._dockPosRaf2 = null;
+    this._dockSnapPreviewEl = null;
+    this._dockLastMeasuredWidth = -1;
+    this._dockLastMeasuredHeight = -1;
     this.dockCollapsed = false;
     this.openPopover = null; // null | "pen" | "highlighter" | "eraser" | "lasso" | "shape" | "dockpos"
     this.directWriteMode = false;
@@ -5018,11 +5070,15 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       this.app.workspace.on("file-open", () => this.onWorkspaceChanged())
     );
     this.registerEvent(
-      this.app.workspace.on("layout-change", () => this.scheduleInkSync())
+      this.app.workspace.on("layout-change", () => {
+        this.scheduleDockPositionReapply();
+        this.scheduleInkSync();
+      })
     );
 
     this.onWindowResize = () => {
-      this.applyDockPosition();
+      this.applyDockPosition({ renderPopover: false });
+      this.scheduleDockPositionReapply();
       this.scheduleInkSync();
     };
     window.addEventListener("resize", this.onWindowResize);
@@ -5035,6 +5091,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   onunload() {
     this.fingerScroll?.detach(); // v0.7.6
     this.cancelDockPositionDrag();
+    this.cancelDockPositionReapply();
+    this.disconnectDockResizeObserver();
     if (this._dockPositionClickResetTimer) {
       window.clearTimeout(this._dockPositionClickResetTimer);
       this._dockPositionClickResetTimer = null;
@@ -5069,6 +5127,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       this.dockEl.remove();
       this.dockEl = null;
     }
+    this.dockMainEl = null;
     this.dockPosBtn = null;
     this.dockCollapseBtn = null;
   }
@@ -5595,8 +5654,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     return result;
   }
 
-  applyDockPosition() {
-    if (!this.dockEl) return;
+  applyDockPosition(options = {}) {
+    if (!this.dockEl || this._dockPositionDrag?.started) return;
     const pos = this.getDockPosition();
     for (const p of DOCK_POSITIONS) {
       this.dockEl.toggleClass(`is-pos-${p}`, p === pos);
@@ -5613,10 +5672,17 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         this.settings?.dockHiddenTools?.includes(tool.id) === true
       );
     }
+    if (this.dockEl.style?.removeProperty) {
+      this.dockEl.style.removeProperty("right");
+      this.dockEl.style.removeProperty("bottom");
+      this.dockEl.style.removeProperty("transform");
+    }
     if (this.dockCollapsed) {
-      this.dockEl.style.removeProperty("top");
-      this.dockEl.style.removeProperty("left");
-    } else {
+      if (this.dockEl.style?.removeProperty) {
+        this.dockEl.style.removeProperty("top");
+        this.dockEl.style.removeProperty("left");
+      }
+    } else if (this.dockEl.style) {
       const offsets = this.normalizeDockOffsets(this.settings?.dockOffsets);
       const horizontalEdge = pos === "top" || pos === "bottom";
       const viewportSize = horizontalEdge
@@ -5635,10 +5701,10 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           : Math.min(maxCenter, Math.max(minCenter, requestedCenter));
       const percentage = `${(clampedCenter / viewportSize) * 100}%`;
       if (horizontalEdge) {
-        this.dockEl.style.removeProperty("top");
+        this.dockEl.style.removeProperty?.("top");
         this.dockEl.style.left = percentage;
       } else {
-        this.dockEl.style.removeProperty("left");
+        this.dockEl.style.removeProperty?.("left");
         this.dockEl.style.top = percentage;
       }
     }
@@ -5650,55 +5716,228 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         `ドックの位置を切り替え (現在: ${label})`
       );
     }
-    if (this.openPopover === "dockpos") {
+    if (options.renderPopover !== false && this.openPopover === "dockpos") {
       this.renderDockPopover();
+    }
+  }
+
+  cancelDockPositionReapply() {
+    if (this._dockPosRaf1) {
+      cancelAnimationFrame(this._dockPosRaf1);
+      this._dockPosRaf1 = null;
+    }
+    if (this._dockPosRaf2) {
+      cancelAnimationFrame(this._dockPosRaf2);
+      this._dockPosRaf2 = null;
+    }
+  }
+
+  scheduleDockPositionReapply() {
+    if (!this.dockEl) return;
+    this.cancelDockPositionReapply();
+    if (typeof requestAnimationFrame !== "function") {
+      this.applyDockPosition({ renderPopover: false });
+      return;
+    }
+    this._dockPosRaf1 = requestAnimationFrame(() => {
+      this._dockPosRaf1 = null;
+      if (!this.dockEl) return;
+      this.applyDockPosition({ renderPopover: false });
+      this._dockPosRaf2 = requestAnimationFrame(() => {
+        this._dockPosRaf2 = null;
+        if (!this.dockEl) return;
+        this.applyDockPosition({ renderPopover: false });
+      });
+    });
+  }
+
+  setupDockResizeObserver() {
+    this.disconnectDockResizeObserver();
+    if (!this.dockMainEl || typeof ResizeObserver === "undefined") return;
+    this._dockLastMeasuredWidth = -1;
+    this._dockLastMeasuredHeight = -1;
+    this._dockResizeObserver = new ResizeObserver((entries) => {
+      if (!this.dockEl || !this.dockMainEl || this._dockPositionDrag?.started) return;
+      const entry = entries && entries[0];
+      const rect = this.dockMainEl.getBoundingClientRect
+        ? this.dockMainEl.getBoundingClientRect()
+        : null;
+      const w = rect ? Math.round(rect.width) : Math.round(entry?.contentRect?.width || 0);
+      const h = rect ? Math.round(rect.height) : Math.round(entry?.contentRect?.height || 0);
+      if (w === this._dockLastMeasuredWidth && h === this._dockLastMeasuredHeight) return;
+      this._dockLastMeasuredWidth = w;
+      this._dockLastMeasuredHeight = h;
+      this.applyDockPosition({ renderPopover: false });
+    });
+    this._dockResizeObserver.observe(this.dockMainEl);
+  }
+
+  disconnectDockResizeObserver() {
+    if (this._dockResizeObserver) {
+      this._dockResizeObserver.disconnect();
+      this._dockResizeObserver = null;
+    }
+    this._dockLastMeasuredWidth = -1;
+    this._dockLastMeasuredHeight = -1;
+  }
+
+  updateDockSnapPreview(edge) {
+    const target = DOCK_POSITIONS.includes(edge) ? edge : null;
+    if (this.dockEl?.toggleClass) {
+      for (const p of DOCK_POSITIONS) {
+        this.dockEl.toggleClass(`is-snap-target-${p}`, p === target);
+      }
+    }
+    if (!target) {
+      if (this._dockSnapPreviewEl) {
+        this._dockSnapPreviewEl.remove?.();
+        this._dockSnapPreviewEl = null;
+      }
+      return;
+    }
+    if (
+      !this._dockSnapPreviewEl &&
+      typeof document !== "undefined" &&
+      document.body &&
+      typeof document.createElement === "function" &&
+      typeof document.body.appendChild === "function"
+    ) {
+      const preview = document.createElement("div");
+      preview.className = "pdf-sketch-dock-snap-preview";
+      document.body.appendChild(preview);
+      this._dockSnapPreviewEl = preview;
+    }
+    if (this._dockSnapPreviewEl) {
+      this._dockSnapPreviewEl.className = `pdf-sketch-dock-snap-preview is-snap-${target}`;
     }
   }
 
   beginDockPositionDrag(event) {
     if (event.button !== undefined && event.button !== 0) return;
     if (event.isPrimary === false || this.dockCollapsed || !this.dockEl) return;
+    event.stopPropagation?.();
     this.cancelDockPositionDrag();
     const rect = this.dockMainEl?.getBoundingClientRect
       ? this.dockMainEl.getBoundingClientRect()
       : { left: 0, top: 0, width: 0, height: 0 };
+    const initialPos = this.getDockPosition();
     const drag = {
       pointerId: event.pointerId,
-      pos: this.getDockPosition(),
+      pos: initialPos,
+      snapEdge: initialPos,
       startX: event.clientX,
       startY: event.clientY,
-      startCenter:
-        this.getDockPosition() === "top" || this.getDockPosition() === "bottom"
-          ? rect.left + rect.width / 2
-          : rect.top + rect.height / 2,
+      lastX: event.clientX,
+      lastY: event.clientY,
+      startLeft: rect.left,
+      startTop: rect.top,
+      width: rect.width,
+      height: rect.height,
+      startCenterX: rect.left + rect.width / 2,
+      startCenterY: rect.top + rect.height / 2,
       started: false,
+      captured: false,
+      finished: false,
+      captureTarget: this.dockPosBtn || null,
       move: null,
+      touchMove: null,
       end: null,
       cancel: null,
+      blur: null,
+      lostCapture: null,
+    };
+    const getViewport = () => ({
+      vw: Number(window.innerWidth) || document.documentElement?.clientWidth || 1,
+      vh: Number(window.innerHeight) || document.documentElement?.clientHeight || 1,
+    });
+    const applyFreePosition = (clientX, clientY) => {
+      const { vw, vh } = getViewport();
+      const dx = clientX - drag.startX;
+      const dy = clientY - drag.startY;
+      const maxLeft = vw - drag.width - 8;
+      const maxTop = vh - drag.height - 8;
+      const left =
+        maxLeft < 8
+          ? Math.max(0, (vw - drag.width) / 2)
+          : Math.min(maxLeft, Math.max(8, drag.startLeft + dx));
+      const top =
+        maxTop < 8
+          ? Math.max(0, (vh - drag.height) / 2)
+          : Math.min(maxTop, Math.max(8, drag.startTop + dy));
+      if (this.dockEl?.style) {
+        this.dockEl.style.left = `${left}px`;
+        this.dockEl.style.top = `${top}px`;
+        this.dockEl.style.right = "auto";
+        this.dockEl.style.bottom = "auto";
+        this.dockEl.style.transform = "none";
+      }
+      drag.snapEdge = resolveNearestDockEdge(clientX, clientY, vw, vh, drag.snapEdge);
+      this.updateDockSnapPreview(drag.snapEdge);
     };
     drag.move = (moveEvent) => {
+      if (this._dockPositionDrag !== drag) return;
       if (moveEvent.pointerId !== drag.pointerId) return;
-      const horizontalEdge = drag.pos === "top" || drag.pos === "bottom";
-      const delta = horizontalEdge
-        ? moveEvent.clientX - drag.startX
-        : moveEvent.clientY - drag.startY;
-      if (!drag.started && Math.abs(delta) <= 6) return;
-      drag.started = true;
+      const clientX = Number.isFinite(moveEvent.clientX) ? moveEvent.clientX : drag.lastX;
+      const clientY = Number.isFinite(moveEvent.clientY) ? moveEvent.clientY : drag.lastY;
+      const dx = clientX - drag.startX;
+      const dy = clientY - drag.startY;
+      if (!drag.started && Math.hypot(dx, dy) <= DOCK_DRAG_THRESHOLD_PX) return;
+      if (!drag.started) {
+        drag.started = true;
+        if (this.openPopover !== null) this.closeDockPopover();
+        this.dockEl?.toggleClass?.("is-dragging", true);
+        try {
+          if (drag.captureTarget?.setPointerCapture) {
+            drag.captureTarget.setPointerCapture(drag.pointerId);
+            drag.captured = true;
+          }
+        } catch (_) {}
+      }
+      drag.lastX = clientX;
+      drag.lastY = clientY;
       moveEvent.preventDefault?.();
       moveEvent.stopPropagation?.();
-      const viewportSize = horizontalEdge
-        ? Number(window.innerWidth) || document.documentElement?.clientWidth || 1
-        : Number(window.innerHeight) || document.documentElement?.clientHeight || 1;
-      const center = drag.startCenter + delta;
-      this.settings.dockOffsets = this.normalizeDockOffsets(this.settings.dockOffsets);
-      this.settings.dockOffsets[drag.pos] = center / viewportSize;
-      this.applyDockPosition();
+      applyFreePosition(clientX, clientY);
     };
-    drag.end = (endEvent) => {
-      if (endEvent.pointerId !== drag.pointerId) return;
-      drag.move(endEvent);
+    drag.touchMove = (touchEvent) => {
+      if (this._dockPositionDrag !== drag || !drag.started) return;
+      touchEvent.preventDefault?.();
+      touchEvent.stopPropagation?.();
+    };
+    const finishDrag = (endEvent, isCancel, { ignorePointerId = false } = {}) => {
+      if (drag.finished || this._dockPositionDrag !== drag) return;
+      if (!ignorePointerId && endEvent?.pointerId !== drag.pointerId) return;
+      drag.finished = true;
+      const hasCoords =
+        !ignorePointerId &&
+        Number.isFinite(endEvent?.clientX) &&
+        Number.isFinite(endEvent?.clientY);
+      const isZeroCancel =
+        isCancel &&
+        hasCoords &&
+        endEvent.clientX === 0 &&
+        endEvent.clientY === 0 &&
+        (drag.lastX !== 0 || drag.lastY !== 0);
+      if (hasCoords && !isZeroCancel) {
+        drag.move(endEvent);
+      }
+      const finalX = hasCoords && !isZeroCancel ? endEvent.clientX : drag.lastX;
+      const finalY = hasCoords && !isZeroCancel ? endEvent.clientY : drag.lastY;
       const finished = this.clearDockPositionDrag();
       if (!finished?.started) return;
+      const { vw, vh } = getViewport();
+      const targetEdge = resolveNearestDockEdge(finalX, finalY, vw, vh, finished.snapEdge);
+      const horizontalEdge = targetEdge === "top" || targetEdge === "bottom";
+      const center = horizontalEdge
+        ? finished.startCenterX + (finalX - finished.startX)
+        : finished.startCenterY + (finalY - finished.startY);
+      const viewportSize = horizontalEdge ? vw : vh;
+      const ratio = Math.min(1, Math.max(0, center / viewportSize));
+      this.settings.dockPosition = targetEdge;
+      this.settings.dockOffsets = this.normalizeDockOffsets(this.settings.dockOffsets);
+      this.settings.dockOffsets[targetEdge] = ratio;
+      this.applyDockPosition();
+      this.scheduleDockPositionReapply();
       this._suppressDockPositionClick = true;
       if (this._dockPositionClickResetTimer) {
         window.clearTimeout(this._dockPositionClickResetTimer);
@@ -5709,25 +5948,67 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }, 0);
       this.saveSettings();
     };
-    drag.cancel = drag.end;
+    drag.end = (endEvent) => finishDrag(endEvent, false);
+    drag.cancel = (cancelEvent) => finishDrag(cancelEvent, true);
+    drag.blur = (blurEvent) => finishDrag(blurEvent, true, { ignorePointerId: true });
+    drag.lostCapture = (lostEvent) => {
+      if (drag.finished || this._dockPositionDrag !== drag) return;
+      if (
+        lostEvent &&
+        lostEvent.pointerId !== undefined &&
+        lostEvent.pointerId !== drag.pointerId
+      ) {
+        return;
+      }
+      drag.captured = false;
+      finishDrag(lostEvent, true, {
+        ignorePointerId: !lostEvent || lostEvent.pointerId === undefined,
+      });
+    };
     this._dockPositionDrag = drag;
-    window.addEventListener("pointermove", drag.move);
+    window.addEventListener("pointermove", drag.move, { passive: false });
+    window.addEventListener("touchmove", drag.touchMove, { passive: false });
     window.addEventListener("pointerup", drag.end);
     window.addEventListener("pointercancel", drag.cancel);
+    window.addEventListener("blur", drag.blur);
+    window.addEventListener("lostpointercapture", drag.lostCapture);
+    drag.captureTarget?.addEventListener?.("lostpointercapture", drag.lostCapture);
   }
 
   clearDockPositionDrag() {
     const drag = this._dockPositionDrag;
     if (!drag) return null;
+    drag.finished = true;
+    this._dockPositionDrag = null;
     window.removeEventListener("pointermove", drag.move);
+    window.removeEventListener("touchmove", drag.touchMove);
     window.removeEventListener("pointerup", drag.end);
     window.removeEventListener("pointercancel", drag.cancel);
-    this._dockPositionDrag = null;
+    window.removeEventListener("blur", drag.blur);
+    window.removeEventListener("lostpointercapture", drag.lostCapture);
+    drag.captureTarget?.removeEventListener?.("lostpointercapture", drag.lostCapture);
+    if (drag.captured) {
+      drag.captured = false;
+      try {
+        (drag.captureTarget || this.dockPosBtn)?.releasePointerCapture?.(drag.pointerId);
+      } catch (_) {}
+    }
+    this.dockEl?.toggleClass?.("is-dragging", false);
+    this.updateDockSnapPreview(null);
+    if (this.dockEl?.style?.removeProperty) {
+      this.dockEl.style.removeProperty("right");
+      this.dockEl.style.removeProperty("bottom");
+      this.dockEl.style.removeProperty("transform");
+    }
     return drag;
   }
 
   cancelDockPositionDrag() {
+    const hadStarted = !!this._dockPositionDrag?.started;
     this.clearDockPositionDrag();
+    if (hadStarted && this.dockEl) {
+      this.applyDockPosition({ renderPopover: false });
+    }
   }
 
   setDockToolHidden(id, hidden) {
@@ -5743,6 +6024,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this.dockToolButtons?.get(id)?.toggleClass("is-tool-hidden", hidden);
     const popoverTool = { pen: "pen", highlight: "highlighter", eraser: "eraser", shape: "shape", lasso: "lasso" }[id];
     if (hidden && this.openPopover === popoverTool) this.closeDockPopover();
+    this.applyDockPosition({ renderPopover: false });
+    this.scheduleDockPositionReapply();
   }
 
   // v0.7.5 T4: 辺ごとの畳み先。既定: 縦バー(左/右)→上端、横バー上辺→右端、横バー下辺→左端。
@@ -5767,6 +6050,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
   setDockCollapsed(collapsed) {
     if (!this.dockEl) return;
+    this.cancelDockPositionDrag();
     // 畳む前にサブバーを閉じる（展開時に自動で開き直さない）
     if (collapsed && this.openPopover !== null) {
       this.openPopover = null;
@@ -5775,6 +6059,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this.dockCollapsed = !!collapsed;
     this.dockEl.toggleClass("is-collapsed", this.dockCollapsed);
     this.applyDockPosition();
+    this.scheduleDockPositionReapply();
     this.updateDockCollapseButton();
     this.renderDockPopover();
     if (this.dockCollapsed && !this.settings.dockCollapseNoticeShown) {
@@ -5871,6 +6156,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   }
 
   createRightDock() {
+    this.cancelDockPositionDrag();
+    this.cancelDockPositionReapply();
+    this.disconnectDockResizeObserver();
     if (this.dockEl) this.dockEl.remove();
     this.dockPosBtn = null;
     this.dockCollapseBtn = null;
@@ -6255,9 +6543,11 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
     );
 
+    this.setupDockResizeObserver();
     this.applyDockPosition();
     dock.toggleClass("is-overlay-hidden", !!this._dockOverlayHidden);
     this.refreshDockUI();
+    this.scheduleDockPositionReapply();
   }
 
   refreshQuickColorSlots() {
@@ -6761,6 +7051,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           this.settings.dockPosition = pos;
           this.closeDockPopover();
           this.applyDockPosition();
+          this.scheduleDockPositionReapply();
           await this.saveSettings();
         };
       });
@@ -6771,6 +7062,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       compactBtn.onclick = async () => {
         this.settings.dockCompact = !this.settings.dockCompact;
         this.applyDockPosition();
+        this.scheduleDockPositionReapply();
         await this.saveSettings();
       };
     }
@@ -6884,6 +7176,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     this.refreshQuickColorSlots();
     this.renderDockPopover();
+    this.applyDockPosition({ renderPopover: false });
   }
 
   toggleDirectWriteMode(forceState = null) {
@@ -13086,6 +13379,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 // v0.7.6: 単体テスト用に公開（Obsidian はクラス本体のみ使用する）
 module.exports.FingerScrollController = FingerScrollController;
 module.exports.FINGER_SCROLL = FINGER_SCROLL;
+module.exports.resolveNearestDockEdge = resolveNearestDockEdge;
+module.exports.DOCK_SNAP_HYSTERESIS_PX = DOCK_SNAP_HYSTERESIS_PX;
 
 // ===========================================================================
 // Vault 内テンプレート選択モーダル（PDF・画像）
@@ -13629,6 +13924,7 @@ class PdfSketchSettingTab extends PluginSettingTab {
         dd.onChange(async (value) => {
           this.plugin.settings.dockPosition = this.plugin.normalizeDockPosition(value);
           this.plugin.applyDockPosition();
+          this.plugin.scheduleDockPositionReapply();
           await this.plugin.saveSettings();
         });
       });

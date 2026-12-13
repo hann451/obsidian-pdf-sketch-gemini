@@ -110,10 +110,13 @@
 .pdf-sketch-quick-color-dot {
   width: 12px;
   height: 12px;
+  min-width: 0;
   padding: 0;
   border-radius: 50%;
   border: 1.5px solid rgba(255, 255, 255, 0.9);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25);
+  box-sizing: border-box;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
@@ -380,33 +383,200 @@
   display: none;
 }
 
-.pdf-sketch-dock.is-compact .pdf-sketch-dock-main {
+.pdf-sketch-dock.is-compact:not(.is-collapsed) .pdf-sketch-dock-main {
   max-height: 78vh;
   max-width: 78vw;
 }
 
-.pdf-sketch-dock.is-compact.is-pos-right .pdf-sketch-dock-main,
-.pdf-sketch-dock.is-compact.is-pos-left .pdf-sketch-dock-main {
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-right .pdf-sketch-dock-main,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-left .pdf-sketch-dock-main {
   width: 44px;
+  padding: 4px;
+  gap: 4px;
+  align-items: center;
+  justify-content: flex-start;
   max-height: 78vh;
   overflow-x: hidden;
   overflow-y: auto;
+  box-sizing: border-box;
 }
 
-.pdf-sketch-dock.is-compact.is-pos-right .pdf-sketch-dock-btn,
-.pdf-sketch-dock.is-compact.is-pos-left .pdf-sketch-dock-btn {
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-right .pdf-sketch-dock-btn,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-left .pdf-sketch-dock-btn {
   width: 34px;
-  min-height: 36px;
-  height: 36px;
+  min-width: 0;
+  max-width: 34px;
+  height: 32px;
+  min-height: 32px;
+  padding: 2px;
+  margin: 0;
+  gap: 2px;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: center;
 }
 
-.pdf-sketch-dock.is-compact.is-pos-top .pdf-sketch-dock-main,
-.pdf-sketch-dock.is-compact.is-pos-bottom .pdf-sketch-dock-main {
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-right .pdf-sketch-dock-collapse,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-right .pdf-sketch-dock-pos-btn,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-left .pdf-sketch-dock-collapse,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-left .pdf-sketch-dock-pos-btn {
+  width: 34px;
+  min-width: 0;
+  max-width: 34px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0;
+}
+
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-right .pdf-sketch-dock-main-icon,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-left .pdf-sketch-dock-main-icon {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+}
+
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-right .pdf-sketch-dock-btn svg,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-left .pdf-sketch-dock-btn svg,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-right .pdf-sketch-dock-mini-btn svg,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-left .pdf-sketch-dock-mini-btn svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-right .pdf-sketch-btn-colorbar,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-left .pdf-sketch-btn-colorbar {
+  width: 20px;
+  height: 3px;
+  margin-top: 1px;
+  flex-shrink: 0;
+}
+
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-right .pdf-sketch-quick-colors,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-left .pdf-sketch-quick-colors {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 34px;
+  min-width: 0;
+  max-width: 34px;
+  padding: 3px 0;
+  margin: 0;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+}
+
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-right .pdf-sketch-quick-color-dot,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-left .pdf-sketch-quick-color-dot {
+  width: 14px;
+  height: 14px;
+  min-width: 0;
+  min-height: 0;
+  max-width: 14px;
+  max-height: 14px;
+  padding: 0;
+  margin: 0;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+}
+
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-right .pdf-sketch-dock-undoredo,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-left .pdf-sketch-dock-undoredo {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 34px;
+  min-width: 0;
+  max-width: 34px;
+  margin: 0;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+}
+
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-right .pdf-sketch-dock-mini-btn,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-left .pdf-sketch-dock-mini-btn {
+  width: 34px;
+  min-width: 0;
+  max-width: 34px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0;
+  margin: 0;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+}
+
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-top .pdf-sketch-dock-main,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-bottom .pdf-sketch-dock-main {
   width: auto;
   max-width: 78vw;
   max-height: none;
   overflow-x: auto;
   overflow-y: hidden;
+}
+
+/* ===== v0.8.1: 2次元ドラッグ追従＋最寄り辺吸着プレビュー ===== */
+.pdf-sketch-dock.is-dragging {
+  transition: none;
+  transform: none;
+  right: auto;
+  bottom: auto;
+  touch-action: none;
+}
+
+.pdf-sketch-dock.is-dragging * {
+  touch-action: none;
+}
+
+.pdf-sketch-dock.is-dragging .pdf-sketch-dock-main {
+  opacity: 0.84;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+  border-color: var(--interactive-accent);
+}
+
+.pdf-sketch-dock-snap-preview {
+  position: fixed;
+  z-index: 8999;
+  pointer-events: none;
+  border-radius: 999px;
+  background: var(--interactive-accent);
+  opacity: 0.72;
+  box-shadow: 0 0 14px var(--interactive-accent);
+  transition: opacity 0.12s ease;
+}
+
+.pdf-sketch-dock-snap-preview.is-snap-top {
+  top: calc(env(safe-area-inset-top, 0px) + 6px);
+  left: 16vw;
+  right: 16vw;
+  height: 6px;
+}
+
+.pdf-sketch-dock-snap-preview.is-snap-bottom {
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 6px);
+  left: 16vw;
+  right: 16vw;
+  height: 6px;
+}
+
+.pdf-sketch-dock-snap-preview.is-snap-left {
+  left: calc(env(safe-area-inset-left, 0px) + 6px);
+  top: 16vh;
+  bottom: 16vh;
+  width: 6px;
+}
+
+.pdf-sketch-dock-snap-preview.is-snap-right {
+  right: calc(env(safe-area-inset-right, 0px) + 6px);
+  top: 16vh;
+  bottom: 16vh;
+  width: 6px;
 }
 
 /* ===== v0.7.5 T3: 設定・モーダル表示中はドックを隠す（opacity / visibility / pointer-events のみ） ===== */
