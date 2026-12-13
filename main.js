@@ -52,6 +52,15 @@ const DEFAULT_HIGHLIGHT_COLORS = [
   "#c084fc",
 ];
 
+const DOCK_DEFAULT_INSETS = {
+  right: 10,
+  bottom: 14,
+  left: 4,
+  top: 172,
+};
+const DOCK_INSET_MIN_PX = 4;
+const DOCK_INSET_MAX_RATIO = 0.4;
+
 const DEFAULT_SETTINGS = {
   apiKey: "",
   model: "gemini-3.5-flash-lite",
@@ -66,7 +75,12 @@ const DEFAULT_SETTINGS = {
   dynamicStrokeFeel: true,
   includeFullPdfByDefault: true,
   dockPosition: "top",
-  dockOffsets: { right: 0.5, bottom: 0.5, left: 0.5, top: 0.5 },
+  dockOffsets: {
+    right: { along: 0.5, inset: DOCK_DEFAULT_INSETS.right },
+    bottom: { along: 0.5, inset: DOCK_DEFAULT_INSETS.bottom },
+    left: { along: 0.5, inset: DOCK_DEFAULT_INSETS.left },
+    top: { along: 0.5, inset: DOCK_DEFAULT_INSETS.top },
+  },
   dockCompact: false,
   dockHiddenTools: [],
   // v0.7.5 T4: 辺ごとに「畳んだ時の寄せ先」を反対端へ切り替える (false=既定端 / true=反対端)
@@ -245,6 +259,77 @@ function resolveDockDragSnap(
     return { snapEdge: nextEdge, startEdgeProtected: false };
   }
   return { snapEdge: nextEdge, startEdgeProtected: false };
+}
+
+function clampDockInset(inset, viewportWidth, viewportHeight, fallback = DOCK_INSET_MIN_PX) {
+  const base = Number.isFinite(inset) ? inset : fallback;
+  const rounded = Number.isFinite(base) ? Math.round(base) : DOCK_INSET_MIN_PX;
+  const vw = Number(viewportWidth);
+  const vh = Number(viewportHeight);
+  if (!Number.isFinite(vw) || !Number.isFinite(vh) || vw <= 0 || vh <= 0) {
+    return Math.max(DOCK_INSET_MIN_PX, rounded);
+  }
+  const maxInset = Math.max(
+    DOCK_INSET_MIN_PX,
+    Math.floor(Math.min(vw, vh) * DOCK_INSET_MAX_RATIO)
+  );
+  return Math.min(maxInset, Math.max(DOCK_INSET_MIN_PX, rounded));
+}
+
+function resolveDockDragInset(
+  targetEdge,
+  state,
+  clientX,
+  clientY,
+  viewportWidth,
+  viewportHeight
+) {
+  const edge = DOCK_POSITIONS.includes(targetEdge) ? targetEdge : "top";
+  const fallback = DOCK_DEFAULT_INSETS[edge];
+  const vw = Number(viewportWidth);
+  const vh = Number(viewportHeight);
+  if (
+    !Number.isFinite(clientX) ||
+    !Number.isFinite(clientY) ||
+    !Number.isFinite(vw) ||
+    !Number.isFinite(vh) ||
+    vw <= 0 ||
+    vh <= 0
+  ) {
+    return clampDockInset(fallback, vw, vh, fallback);
+  }
+  const startEdge = DOCK_POSITIONS.includes(state?.pos) ? state.pos : edge;
+  const startHorizontal = startEdge === "top" || startEdge === "bottom";
+  const targetHorizontal = edge === "top" || edge === "bottom";
+  const sameAxis = startHorizontal === targetHorizontal;
+  const dx = Number.isFinite(state?.startX) ? clientX - state.startX : 0;
+  const dy = Number.isFinite(state?.startY) ? clientY - state.startY : 0;
+  const width = Number.isFinite(state?.width) && state.width > 0 ? state.width : 0;
+  const height = Number.isFinite(state?.height) && state.height > 0 ? state.height : 0;
+  let rawInset;
+  if (sameAxis && Number.isFinite(state?.startLeft) && Number.isFinite(state?.startTop)) {
+    if (edge === "top") {
+      rawInset = state.startTop + dy;
+    } else if (edge === "bottom") {
+      rawInset = vh - (state.startTop + dy + height);
+    } else if (edge === "left") {
+      rawInset = state.startLeft + dx;
+    } else {
+      rawInset = vw - (state.startLeft + dx + width);
+    }
+  } else {
+    const thickness = startHorizontal ? height : width;
+    if (edge === "top") {
+      rawInset = clientY - thickness / 2;
+    } else if (edge === "bottom") {
+      rawInset = vh - clientY - thickness / 2;
+    } else if (edge === "left") {
+      rawInset = clientX - thickness / 2;
+    } else {
+      rawInset = vw - clientX - thickness / 2;
+    }
+  }
+  return clampDockInset(rawInset, vw, vh, fallback);
 }
 const DOCK_TOOLS = [
   { id: "mode", label: "編集 / 閲覧" },
@@ -5551,7 +5636,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     const lostSuffix = d.captureLost
       ? ` captureLost=true${d.captureLostTargetTag ? `(${d.captureLostTargetTag})` : ""}`
       : "";
-    return `ドックドラッグ: 開始=${d.started ? "有" : "無"} 終了=${d.endType} 移動=${d.dist}px (dx=${d.dx}, dy=${d.dy})${lostSuffix}`;
+    const insetSuffix = Number.isFinite(d.inset) ? ` inset=${Math.round(d.inset)}px` : "";
+    return `ドックドラッグ: 開始=${d.started ? "有" : "無"} 終了=${d.endType} 移動=${d.dist}px (dx=${d.dx}, dy=${d.dy})${lostSuffix}${insetSuffix}`;
   }
 
   diagnoseCenterElementFromPoint(kind, activeLeaf, canvases) {
@@ -6114,11 +6200,30 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     const source = offsets && typeof offsets === "object" ? offsets : {};
     const result = {};
     for (const pos of DOCK_POSITIONS) {
+      const defaultInset = DOCK_DEFAULT_INSETS[pos];
       const value = source[pos];
-      result[pos] =
-        typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1
-          ? value
-          : 0.5;
+      if (typeof value === "number") {
+        const along =
+          Number.isFinite(value) && value >= 0 && value <= 1 ? value : 0.5;
+        result[pos] = { along, inset: defaultInset };
+      } else if (value && typeof value === "object") {
+        const rawAlong = value.along;
+        const along =
+          typeof rawAlong === "number" &&
+          Number.isFinite(rawAlong) &&
+          rawAlong >= 0 &&
+          rawAlong <= 1
+            ? rawAlong
+            : 0.5;
+        const rawInset = value.inset;
+        const inset =
+          typeof rawInset === "number" && Number.isFinite(rawInset)
+            ? Math.max(DOCK_INSET_MIN_PX, Math.round(rawInset))
+            : defaultInset;
+        result[pos] = { along, inset };
+      } else {
+        result[pos] = { along: 0.5, inset: defaultInset };
+      }
     }
     return result;
   }
@@ -6142,38 +6247,44 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       );
     }
     if (this.dockEl.style?.removeProperty) {
+      this.dockEl.style.removeProperty("top");
       this.dockEl.style.removeProperty("right");
       this.dockEl.style.removeProperty("bottom");
+      this.dockEl.style.removeProperty("left");
       this.dockEl.style.removeProperty("transform");
     }
-    if (this.dockCollapsed) {
-      if (this.dockEl.style?.removeProperty) {
-        this.dockEl.style.removeProperty("top");
-        this.dockEl.style.removeProperty("left");
-      }
-    } else if (this.dockEl.style) {
+    if (!this.dockCollapsed && this.dockEl.style) {
       const offsets = this.normalizeDockOffsets(this.settings?.dockOffsets);
+      const entry = offsets[pos] || { along: 0.5, inset: DOCK_DEFAULT_INSETS[pos] };
       const horizontalEdge = pos === "top" || pos === "bottom";
-      const viewportSize = horizontalEdge
-        ? Number(window.innerWidth) || document.documentElement?.clientWidth || 1
-        : Number(window.innerHeight) || document.documentElement?.clientHeight || 1;
+      const vw = Number(window.innerWidth) || document.documentElement?.clientWidth || 0;
+      const vh = Number(window.innerHeight) || document.documentElement?.clientHeight || 0;
+      const viewportSize = (horizontalEdge ? vw : vh) || 1;
       const rect = this.dockMainEl?.getBoundingClientRect
         ? this.dockMainEl.getBoundingClientRect()
         : { width: 0, height: 0 };
       const dockSize = horizontalEdge ? rect.width : rect.height;
       const minCenter = 8 + dockSize / 2;
       const maxCenter = viewportSize - 8 - dockSize / 2;
-      const requestedCenter = offsets[pos] * viewportSize;
+      const requestedCenter = entry.along * viewportSize;
       const clampedCenter =
         maxCenter < minCenter
           ? viewportSize / 2
           : Math.min(maxCenter, Math.max(minCenter, requestedCenter));
       const percentage = `${(clampedCenter / viewportSize) * 100}%`;
-      if (horizontalEdge) {
-        this.dockEl.style.removeProperty?.("top");
+      const clampedInset = clampDockInset(entry.inset, vw, vh, DOCK_DEFAULT_INSETS[pos]);
+      const insetPx = `${clampedInset}px`;
+      if (pos === "top") {
+        this.dockEl.style.top = insetPx;
         this.dockEl.style.left = percentage;
+      } else if (pos === "bottom") {
+        this.dockEl.style.bottom = insetPx;
+        this.dockEl.style.left = percentage;
+      } else if (pos === "left") {
+        this.dockEl.style.left = insetPx;
+        this.dockEl.style.top = percentage;
       } else {
-        this.dockEl.style.removeProperty?.("left");
+        this.dockEl.style.right = insetPx;
         this.dockEl.style.top = percentage;
       }
     }
@@ -6250,7 +6361,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this._dockLastMeasuredHeight = -1;
   }
 
-  updateDockSnapPreview(edge) {
+  updateDockSnapPreview(edge, inset = null) {
     const target = DOCK_POSITIONS.includes(edge) ? edge : null;
     if (this.dockEl?.toggleClass) {
       for (const p of DOCK_POSITIONS) {
@@ -6278,6 +6389,16 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
     if (this._dockSnapPreviewEl) {
       this._dockSnapPreviewEl.className = `pdf-sketch-dock-snap-preview is-snap-${target}`;
+      const st = this._dockSnapPreviewEl.style;
+      if (st) {
+        for (const p of DOCK_POSITIONS) {
+          if (st.removeProperty) st.removeProperty(p);
+          else delete st[p];
+        }
+        if (Number.isFinite(inset)) {
+          st[target] = `${Math.round(inset)}px`;
+        }
+      }
     }
   }
 
@@ -6294,6 +6415,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       pointerId: event.pointerId,
       pos: initialPos,
       snapEdge: initialPos,
+      snapInset: DOCK_DEFAULT_INSETS[initialPos],
       startEdgeProtected: true,
       startX: event.clientX,
       startY: event.clientY,
@@ -6365,7 +6487,15 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           pointerY: clientY,
         }
       );
-      return { ...resolved, ...clamped };
+      const inset = resolveDockDragInset(
+        resolved.snapEdge,
+        state,
+        clientX,
+        clientY,
+        vw,
+        vh
+      );
+      return { ...resolved, ...clamped, inset };
     };
     const applyFreePosition = (clientX, clientY) => {
       const { vw, vh } = getViewport();
@@ -6378,8 +6508,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         this.dockEl.style.transform = "none";
       }
       drag.snapEdge = resolved.snapEdge;
+      drag.snapInset = resolved.inset;
       drag.startEdgeProtected = resolved.startEdgeProtected;
-      this.updateDockSnapPreview(drag.snapEdge);
+      this.updateDockSnapPreview(drag.snapEdge, drag.snapInset);
     };
     drag.move = (moveEvent) => {
       if (this._dockPositionDrag !== drag) return;
@@ -6466,6 +6597,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         dist: Math.round(Math.hypot(rawDx, rawDy)),
         captureLost: !!finished?.captureLost,
         captureLostTargetTag: finished?.captureLostTargetTag || "",
+        edge: null,
+        inset: null,
       };
       if (!started) return;
       const { vw, vh } = getViewport();
@@ -6474,10 +6607,13 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       const horizontalEdge = targetEdge === "top" || targetEdge === "bottom";
       const center = horizontalEdge ? resolved.centerX : resolved.centerY;
       const viewportSize = horizontalEdge ? vw : vh;
-      const ratio = Math.min(1, Math.max(0, center / viewportSize));
+      const along = Math.min(1, Math.max(0, center / viewportSize));
+      const inset = resolved.inset;
+      this.lastDockDragDiag.edge = targetEdge;
+      this.lastDockDragDiag.inset = inset;
       this.settings.dockPosition = targetEdge;
       this.settings.dockOffsets = this.normalizeDockOffsets(this.settings.dockOffsets);
-      this.settings.dockOffsets[targetEdge] = ratio;
+      this.settings.dockOffsets[targetEdge] = { along, inset };
       this.applyDockPosition();
       this.scheduleDockPositionReapply();
       this._suppressDockPositionClick = true;
@@ -14260,6 +14396,11 @@ module.exports.DOCK_SNAP_CROSS_GATE_RATIO = DOCK_SNAP_CROSS_GATE_RATIO;
 module.exports.DOCK_SNAP_CROSS_GATE_RELAX_PX = DOCK_SNAP_CROSS_GATE_RELAX_PX;
 module.exports.DOCK_SNAP_CROSS_POINTER_ZONE_PX = DOCK_SNAP_CROSS_POINTER_ZONE_PX;
 module.exports.resolveDockDragSnap = resolveDockDragSnap;
+module.exports.DOCK_DEFAULT_INSETS = DOCK_DEFAULT_INSETS;
+module.exports.DOCK_INSET_MIN_PX = DOCK_INSET_MIN_PX;
+module.exports.DOCK_INSET_MAX_RATIO = DOCK_INSET_MAX_RATIO;
+module.exports.clampDockInset = clampDockInset;
+module.exports.resolveDockDragInset = resolveDockDragInset;
 module.exports.decidePdfLayerBacking = decidePdfLayerBacking;
 module.exports.ensureCanvasBacking = ensureCanvasBacking;
 module.exports.canShrinkPdfCanvasBacking = canShrinkPdfCanvasBacking;
