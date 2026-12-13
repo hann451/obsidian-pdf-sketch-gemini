@@ -2150,10 +2150,17 @@ const INK_MODE_NOTICE = Object.freeze({
   draw: "描画モード: 書き込みできます（指スクロールなし）",
 });
 
+const THUMB_MAX_DIM_PX = 112; // 親指帯の上限辺（実測で調整可能）
+const THUMB_MAX_AREA_PX2 = THUMB_MAX_DIM_PX * THUMB_MAX_DIM_PX; // 親指帯の上限面積（112^2）
+const THUMB_MOVE_START_PX = 16; // 親指帯のスクロール開始距離
+
 const FINGER_SCROLL = Object.freeze({
   MOVE_START_PX: 8, // 開始点からこの距離を超えたらスクロール開始
+  THUMB_MOVE_START_PX, // 親指帯のスクロール開始距離
   MAX_DIM_PX: 80, // 掌ガード: max(width,height) <= 80
   MAX_AREA_PX2: 9000, // 掌ガード: width*height <= 9000
+  THUMB_MAX_DIM_PX, // 掌ガード2段目（親指帯）: max(width,height) <= 112
+  THUMB_MAX_AREA_PX2, // 掌ガード2段目（親指帯）: width*height <= 112^2
   REWIND_MS: 400, // ペン着地時に巻き戻す: スクロール開始からの経過上限
   REWIND_MAX_DISP_PX: 48, // ペン着地時に巻き戻す: 累積変位の上限
   COOLDOWN_MS: 700, // ペン離脱後に指スクロールを始めない時間
@@ -2169,6 +2176,118 @@ const FINGER_SCROLL_WATCHDOG_NON_IDLE_MS = 3000;
 const FINGER_SCROLL_WATCHDOG_INERTIA_STALL_MS = 1000;
 const PDF_ACTIVE_POINTER_STALE_MS = 1500;
 const FINGER_SCROLL_CLAIM_HISTORY_MAX = 8;
+
+/**
+ * v0.9.6: タッチ接触サイズを2段の掌ガードで分類する純関数。
+ * - "finger": max(w,h) <= 80 かつ w*h <= 9000
+ * - "thumb": 80 < max(w,h) <= THUMB_MAX_DIM_PX かつ w*h <= THUMB_MAX_DIM_PX^2
+ * - "palm-dim": max(w,h) > THUMB_MAX_DIM_PX
+ * - "palm-area": max(w,h) <= THUMB_MAX_DIM_PX かつ w*h > thumbMaxArea
+ * - null: サイズ情報なし/不正
+ */
+function classifyTouchSize(w, h, opts = {}) {
+  if (
+    !(
+      typeof w === "number" &&
+      Number.isFinite(w) &&
+      w > 0 &&
+      typeof h === "number" &&
+      Number.isFinite(h) &&
+      h > 0
+    )
+  ) {
+    return null;
+  }
+  const maxDim =
+    typeof opts.maxDim === "number" && opts.maxDim > 0
+      ? opts.maxDim
+      : FINGER_SCROLL.MAX_DIM_PX;
+  const maxArea =
+    typeof opts.maxArea === "number" && opts.maxArea > 0
+      ? opts.maxArea
+      : FINGER_SCROLL.MAX_AREA_PX2;
+  const thumbMaxDim =
+    typeof opts.thumbMaxDim === "number" && opts.thumbMaxDim > 0
+      ? opts.thumbMaxDim
+      : FINGER_SCROLL.THUMB_MAX_DIM_PX;
+  const thumbMaxArea =
+    typeof opts.thumbMaxArea === "number" && opts.thumbMaxArea > 0
+      ? opts.thumbMaxArea
+      : thumbMaxDim * thumbMaxDim;
+
+  const max = Math.max(w, h);
+  const area = w * h;
+  if (max <= maxDim && area <= maxArea) return "finger";
+  if (max > thumbMaxDim) return "palm-dim";
+  if (area > thumbMaxArea) return "palm-area";
+  return "thumb";
+}
+
+function formatDiagNumber(v) {
+  return Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100);
+}
+
+/**
+ * v0.9.6: 同一フレーム内の複数描画要求を1回の rAF に束ねる純ヘルパー。
+ * - schedule(): 未予約なら rAF 予約（予約中なら何もしない）
+ * - flush(): 予約中なら rAF を取り消して同期実行し true を返す（未予約なら false）
+ * - cancel(): 予約を取り消す（実行しない）
+ * - isPending(): 予約中か返す
+ */
+function createCoalescedRenderer(raf, caf, fn) {
+  const rafFn =
+    typeof raf === "function"
+      ? raf
+      : (cb) =>
+          typeof requestAnimationFrame === "function"
+            ? requestAnimationFrame(cb)
+            : (cb(), null);
+  const cafFn =
+    typeof caf === "function"
+      ? caf
+      : (id) => {
+          if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(id);
+        };
+  let rafId = null;
+  let pending = false;
+
+  const run = () => {
+    if (!pending) return;
+    pending = false;
+    rafId = null;
+    fn();
+  };
+
+  const schedule = () => {
+    if (pending) return;
+    pending = true;
+    const id = rafFn(run);
+    if (pending) rafId = id;
+  };
+
+  const flush = () => {
+    if (!pending) return false;
+    const id = rafId;
+    pending = false;
+    rafId = null;
+    if (id !== null && id !== undefined) cafFn(id);
+    fn();
+    return true;
+  };
+
+  const cancel = () => {
+    if (!pending && (rafId === null || rafId === undefined)) return false;
+    const id = rafId;
+    pending = false;
+    rafId = null;
+    if (id !== null && id !== undefined) cafFn(id);
+    return true;
+  };
+
+  const isPending = () => pending;
+
+  return { schedule, flush, cancel, isPending };
+}
 
 /**
  * 指スクロール・コントローラ（プラグインに1つ。3面の pointerdown ハンドラから claim() を呼ぶ）。
@@ -2324,6 +2443,7 @@ class FingerScrollController {
           captureLost: !!this.cand.captureLost,
           sinceMoveMs: Math.max(0, Math.round(t - (this.cand.lastMoveT ?? t))),
           inTouching: this.touching.has(this.cand.id),
+          sizeTier: this.cand.sizeTier || "finger",
         }
       : null;
     const touching = Array.from(this.touching.entries()).map(([id, rec]) => ({
@@ -2406,7 +2526,8 @@ class FingerScrollController {
     if (!c) return;
     const started = c.scrollStartTop !== null;
     const moved = started ? Math.round(c.scroller.scrollTop - c.scrollStartTop) : 0;
-    this.lastScrollSessionDiag = `開始=${started ? "有" : "無"} 適用=${c.applyCount}回 移動=${moved}px 終了=${reason} キャプチャ喪失=${c.captureLost ? "有" : "無"}`;
+    const tierLabel = c.sizeTier === "thumb" ? "親指" : "指";
+    this.lastScrollSessionDiag = `開始=${started ? "有" : "無"} 適用=${c.applyCount}回 移動=${moved}px 終了=${reason} キャプチャ喪失=${c.captureLost ? "有" : "無"} 帯=${tierLabel}`;
   }
 
   flushCandidateScroll(c) {
@@ -2518,7 +2639,11 @@ class FingerScrollController {
     const dx = e.clientX - c.sx;
     const dy = e.clientY - c.sy;
     if (!c.scrolling) {
-      if (Math.hypot(dx, dy) <= FINGER_SCROLL.MOVE_START_PX) return;
+      const startThreshold =
+        c.sizeTier === "thumb"
+          ? FINGER_SCROLL.THUMB_MOVE_START_PX
+          : FINGER_SCROLL.MOVE_START_PX;
+      if (Math.hypot(dx, dy) <= startThreshold) return;
       c.scrolling = true;
       c.scrollStartAt = t;
       c.scrollStartTop = c.scroller.scrollTop;
@@ -2606,10 +2731,20 @@ class FingerScrollController {
     if (isStylusLikePointer(e)) return reject(`棄却:ペン的接触${diagMeta(e)}`);
     const w = e.width;
     const h = e.height;
-    if (!(typeof w === "number" && w > 0 && typeof h === "number" && h > 0))
-      return reject(`棄却:サイズ無し${diagMeta(e)}`);
-    if (Math.max(w, h) > FINGER_SCROLL.MAX_DIM_PX || w * h > FINGER_SCROLL.MAX_AREA_PX2)
-      return reject(`棄却:掌ガード${diagMeta(e)}`);
+    const sizeTier = classifyTouchSize(w, h);
+    if (!sizeTier) return reject(`棄却:サイズ無し${diagMeta(e)}`);
+    const maxDim = Math.max(w, h);
+    const area = w * h;
+    if (sizeTier === "palm-dim") {
+      return reject(
+        `棄却:掌ガード(辺${formatDiagNumber(maxDim)}>${FINGER_SCROLL.THUMB_MAX_DIM_PX})${diagMeta(e)}`
+      );
+    }
+    if (sizeTier === "palm-area") {
+      return reject(
+        `棄却:掌ガード(面積${formatDiagNumber(area)}>${FINGER_SCROLL.THUMB_MAX_AREA_PX2})${diagMeta(e)}`
+      );
+    }
     if (strokeActive) return reject(`棄却:ストローク中${diagMeta(e)}`);
     const t = this.now();
     if (this.multiBlock || this.touching.size !== 1 || !this.touching.has(e.pointerId))
@@ -2655,6 +2790,7 @@ class FingerScrollController {
       canvas,
       surface,
       scroller,
+      sizeTier,
       sx: e.clientX,
       sy: e.clientY,
       startTop: scroller.scrollTop,
@@ -2674,7 +2810,9 @@ class FingerScrollController {
       maxLeft: 0,
       scrollRafId: null,
     };
-    this.recordClaimDiag(`候補登録 scroller=${describeScroller(scroller)}${diagMeta(e)}`);
+    const claimPrefix =
+      sizeTier === "thumb" ? `候補登録[親指帯 辺=${formatDiagNumber(maxDim)}]` : "候補登録";
+    this.recordClaimDiag(`${claimPrefix} scroller=${describeScroller(scroller)}${diagMeta(e)}`);
     return true;
   }
 
@@ -10350,6 +10488,45 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       });
     };
 
+    // v0.9.6: PDF 消しゴム / 選択移動・リサイズの描画を rAF に集約（データ変更は同期、rAF内で getPageInfo を読み直す）
+    let pendingInkImages = false;
+    let pendingInkBar = false;
+    const inkRenderer = createCoalescedRenderer(
+      (cb) => requestAnimationFrame(cb),
+      (id) => cancelAnimationFrame(id),
+      () => {
+        const needImages = pendingInkImages;
+        const needBar = pendingInkBar;
+        pendingInkImages = false;
+        pendingInkBar = false;
+        const cur = getPageInfo();
+        if (!cur) return;
+        this.renderPageInkCanvas(canvas, cur.strokes, { skipActiveSync: true });
+        if (needImages && canvas._pdfSelection && canvas._pdfSelection.imageIndices.size > 0) {
+          this.renderPdfPageImages(canvas._imgCanvas, cur.images);
+        }
+        if (needBar) {
+          positionPdfBar();
+        }
+        flushActiveLayer();
+      }
+    );
+
+    const cancelInkRender = () => {
+      pendingInkImages = false;
+      pendingInkBar = false;
+      return inkRenderer.cancel();
+    };
+
+    const flushInkRender = () => inkRenderer.flush();
+
+    const scheduleInkRender = ({ images = false, bar = false } = {}) => {
+      if (images) pendingInkImages = true;
+      if (bar) pendingInkBar = true;
+      cancelActiveRaf();
+      inkRenderer.schedule();
+    };
+
     attachMultiTouchTapGestures(activeCanvas, this, {
       isPenDrawing: () =>
         activePointerType === "pen" &&
@@ -10706,10 +10883,12 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       });
       if (res.changed) {
         info.data.pages[info.pageNumber] = res.strokes;
+        info.strokes = res.strokes;
         erasedSomething = true;
-        this.renderPageInkCanvas(canvas, res.strokes, { skipActiveSync: true });
+        scheduleInkRender();
+      } else if (!inkRenderer.isPending()) {
+        scheduleActiveLayer();
       }
-      scheduleActiveLayer();
     };
 
     activeCanvas.addEventListener(
@@ -10717,6 +10896,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       (e) => {
         if (e.touches.length >= 2) {
           if (dragMode) {
+            cancelInkRender();
             const wasTouchDrag = activePointerType === "touch";
             dragMode = null;
             dragLastPt = null;
@@ -10775,6 +10955,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           ) {
             const wasErased = erasedSomething;
             const hadUndo = !!(activeStroke || shapeOrigin || erasedSomething || eraserCursor);
+            cancelInkRender();
             straightener.end();
             activeStroke = null;
             shapeOrigin = null;
@@ -10845,6 +11026,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
             activeCanvas._touchActionUnrolled = false;
           }
           cancelActiveRaf();
+          cancelInkRender();
           sampler.reset();
           straightener.end();
           activeStroke = null;
@@ -11126,11 +11308,10 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         canvas._pdfSelection.boundsNorm.maxX += dx;
         canvas._pdfSelection.boundsNorm.minY += dy;
         canvas._pdfSelection.boundsNorm.maxY += dy;
-        if (canvas._pdfSelection.imageIndices.size > 0) {
-          this.renderPdfPageImages(canvas._imgCanvas, info.images);
-        }
-        positionPdfBar();
-        this.renderPageInkCanvas(canvas, info.strokes);
+        scheduleInkRender({
+          images: canvas._pdfSelection.imageIndices.size > 0,
+          bar: true,
+        });
         return;
       }
 
@@ -11185,11 +11366,10 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           canvas._pdfSelection.textIndices || new Set()
         );
         if (nextB) canvas._pdfSelection.boundsNorm = nextB;
-        if (canvas._pdfSelection.imageIndices.size > 0) {
-          this.renderPdfPageImages(canvas._imgCanvas, info.images);
-        }
-        positionPdfBar();
-        this.renderPageInkCanvas(canvas, info.strokes);
+        scheduleInkRender({
+          images: canvas._pdfSelection.imageIndices.size > 0,
+          bar: true,
+        });
         return;
       }
 
@@ -11296,6 +11476,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
       const info = getPageInfo();
       if (!info) {
+        cancelInkRender();
         activeStroke = null;
         shapeOrigin = null;
         shapePreview = null;
@@ -11315,6 +11496,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         resizeStartBounds = null;
         resizeSnapshot = null;
         strokeRedoSnapshot = null;
+        flushInkRender();
         this.scheduleSaveInk(info.pdfFile);
         return;
       }
@@ -11455,7 +11637,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         this.renderPageInkCanvas(canvas, info.strokes);
         this.scheduleSaveInk(info.pdfFile, { images: false });
       } else if (this.directPenTool === "eraser") {
-        flushActiveLayer();
+        if (!flushInkRender()) {
+          flushActiveLayer();
+        }
         if (erasedSomething) {
           this.scheduleSaveInk(info.pdfFile, { images: false });
         } else {
@@ -15328,6 +15512,11 @@ module.exports.DOCK_POS_DRAG_CLICK_SUPPRESS_MS = DOCK_POS_DRAG_CLICK_SUPPRESS_MS
 module.exports.FINGER_SCROLL_WATCHDOG_NON_IDLE_MS = FINGER_SCROLL_WATCHDOG_NON_IDLE_MS;
 module.exports.FINGER_SCROLL_WATCHDOG_INERTIA_STALL_MS = FINGER_SCROLL_WATCHDOG_INERTIA_STALL_MS;
 module.exports.PDF_ACTIVE_POINTER_STALE_MS = PDF_ACTIVE_POINTER_STALE_MS;
+module.exports.THUMB_MAX_DIM_PX = THUMB_MAX_DIM_PX;
+module.exports.THUMB_MAX_AREA_PX2 = THUMB_MAX_AREA_PX2;
+module.exports.THUMB_MOVE_START_PX = THUMB_MOVE_START_PX;
+module.exports.classifyTouchSize = classifyTouchSize;
+module.exports.createCoalescedRenderer = createCoalescedRenderer;
 
 // ===========================================================================
 // Vault 内テンプレート選択モーダル（PDF・画像）
