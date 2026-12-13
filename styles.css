@@ -39,6 +39,10 @@
   flex-shrink: 0;
 }
 
+.pdf-sketch-dock-main > * {
+  flex-shrink: 0;
+}
+
 .pdf-sketch-dock-subbar {
   display: none;
   width: 268px;
@@ -71,6 +75,27 @@
   gap: 2px;
   cursor: pointer;
   position: relative;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.pdf-sketch-dock .pdf-sketch-dock-btn svg {
+  width: 18px;
+  height: 18px;
+  max-width: 18px;
+  max-height: 18px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.pdf-sketch-dock .pdf-sketch-dock-btn.pdf-sketch-dock-pos-btn svg,
+.pdf-sketch-dock .pdf-sketch-dock-btn.pdf-sketch-dock-collapse svg,
+.pdf-sketch-dock .pdf-sketch-dock-mini-btn svg {
+  width: 14px;
+  height: 14px;
+  max-width: 14px;
+  max-height: 14px;
+  display: block;
   flex-shrink: 0;
 }
 
@@ -139,6 +164,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
+  overflow: hidden;
   cursor: pointer;
 }
 
@@ -519,10 +546,128 @@
 .pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-top .pdf-sketch-dock-main,
 .pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-bottom .pdf-sketch-dock-main {
   width: auto;
+  height: 44px;
+  padding: 4px;
+  gap: 4px;
+  align-items: center;
+  justify-content: flex-start;
   max-width: 78vw;
   max-height: none;
   overflow-x: auto;
   overflow-y: hidden;
+  box-sizing: border-box;
+}
+
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-top .pdf-sketch-dock-btn,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-bottom .pdf-sketch-dock-btn {
+  width: 34px;
+  min-width: 34px;
+  max-width: 34px;
+  height: 32px;
+  min-height: 32px;
+  max-height: 32px;
+  padding: 2px;
+  margin: 0;
+  gap: 2px;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-top .pdf-sketch-dock-collapse,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-top .pdf-sketch-dock-pos-btn,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-bottom .pdf-sketch-dock-collapse,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-bottom .pdf-sketch-dock-pos-btn {
+  width: 28px;
+  min-width: 28px;
+  max-width: 28px;
+  height: 32px;
+  min-height: 32px;
+  max-height: 32px;
+  padding: 0;
+}
+
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-top .pdf-sketch-dock-main-icon,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-bottom .pdf-sketch-dock-main-icon {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+}
+
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-top .pdf-sketch-dock-btn svg,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-bottom .pdf-sketch-dock-btn svg,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-top .pdf-sketch-dock-mini-btn svg,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-bottom .pdf-sketch-dock-mini-btn svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-top .pdf-sketch-btn-colorbar,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-bottom .pdf-sketch-btn-colorbar {
+  width: 20px;
+  height: 3px;
+  margin-top: 1px;
+  flex-shrink: 0;
+}
+
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-top .pdf-sketch-quick-colors,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-bottom .pdf-sketch-quick-colors {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 3px;
+  margin: 0;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+}
+
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-top .pdf-sketch-quick-color-dot,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-bottom .pdf-sketch-quick-color-dot {
+  width: 14px;
+  height: 14px;
+  min-width: 0;
+  min-height: 0;
+  max-width: 14px;
+  max-height: 14px;
+  padding: 0;
+  margin: 0;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+}
+
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-top .pdf-sketch-dock-undoredo,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-bottom .pdf-sketch-dock-undoredo {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 32px;
+  margin: 0;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+}
+
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-top .pdf-sketch-dock-mini-btn,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-bottom .pdf-sketch-dock-mini-btn {
+  width: 28px;
+  min-width: 28px;
+  max-width: 28px;
+  height: 32px;
+  min-height: 32px;
+  max-height: 32px;
+  padding: 0;
+  margin: 0;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  overflow: hidden;
 }
 
 /* ===== v0.8.1: 2次元ドラッグ追従＋最寄り辺吸着プレビュー ===== */
