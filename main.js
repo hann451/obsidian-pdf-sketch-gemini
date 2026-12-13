@@ -24,6 +24,10 @@ const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "svg", "gif"];
 const PDF_INK_MAX_CANVAS_PIXELS = 4200000;
 const PDF_ZOOM_SETTLE_MS = 200;
 const PDF_VIEWPORT_BUFFER_SCREENS = 1.5;
+const PDF_SCROLL_SETTLE_MS = 150;
+const PDF_SCROLL_RENDER_BUDGET_PAGES = 1;
+const PDF_ACTIVE_STAGED_BACKING = true; // false に戻すと表示範囲内の全 active をフル確保
+const PDF_ACTIVE_PLACEHOLDER_SIZE = 1;
 
 const DEFAULT_COLOR_SETS = [
   {
@@ -914,7 +918,7 @@ function get2dContext(canvas, desync = false) {
   return std;
 }
 
-// v0.9.0 柱A / v0.9.1 追補: PDF 直接書き込み 3 レイヤーの必要ビットマップ実寸判定（純関数）
+// v0.9.0 柱A / v0.9.1 追補 / v0.9.4: PDF 直接書き込み 3 レイヤーの必要ビットマップ実寸判定（純関数）
 function decidePdfLayerBacking({
   strokes = 0,
   texts = 0,
@@ -923,6 +927,9 @@ function decidePdfLayerBacking({
   isDrawing = false,
   hasSelection = false,
   inViewportRange = false,
+  isCurrent = false,
+  scrollBusy = false,
+  stagedActive = PDF_ACTIVE_STAGED_BACKING,
   targetW = 0,
   targetH = 0,
 } = {}) {
@@ -934,16 +941,96 @@ function decidePdfLayerBacking({
   const imageCount = Array.isArray(images) ? images.length : Number(images) || 0;
   const needImg = valid && imageCount > 0;
   const needInk = valid && (strokeCount > 0 || textCount > 0);
-  const needActive = valid && Boolean(isRecent || isDrawing || hasSelection || inViewportRange);
+  const mustFullActive = valid && Boolean(isRecent || isDrawing || hasSelection);
+  let active = [0, 0];
+  if (mustFullActive) {
+    active = [w, h];
+  } else if (valid && inViewportRange) {
+    if (scrollBusy) {
+      active = [PDF_ACTIVE_PLACEHOLDER_SIZE, PDF_ACTIVE_PLACEHOLDER_SIZE];
+    } else if (!stagedActive || isCurrent) {
+      active = [w, h];
+    } else {
+      active = [PDF_ACTIVE_PLACEHOLDER_SIZE, PDF_ACTIVE_PLACEHOLDER_SIZE];
+    }
+  }
   return {
     img: needImg ? [w, h] : [0, 0],
     ink: needInk ? [w, h] : [0, 0],
-    active: needActive ? [w, h] : [0, 0],
+    active,
+  };
+}
+
+// v0.9.4: PDF スクロール中判定（純関数）
+// fingerScroll.state !== "idle"、または最後の scroll イベントから settleMs(150ms) 未満なら true
+function isPdfScrollBusy({
+  fingerScrollState = "idle",
+  lastScrollAt = null,
+  now = 0,
+  settleMs = PDF_SCROLL_SETTLE_MS,
+} = {}) {
+  if (fingerScrollState && fingerScrollState !== "idle") {
+    return true;
+  }
+  if (Number.isFinite(lastScrollAt) && Number.isFinite(now)) {
+    const elapsed = now - lastScrollAt;
+    if (elapsed >= 0 && elapsed < settleMs) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// v0.9.4: 画面中央を含むページ（余白上なら中央に最も近いページ）を選ぶ純関数
+function pickCurrentPdfPage(pages, viewRect) {
+  if (!Array.isArray(pages) || pages.length === 0) return null;
+  if (
+    !viewRect ||
+    !Number.isFinite(viewRect.top) ||
+    !Number.isFinite(viewRect.bottom) ||
+    viewRect.bottom <= viewRect.top
+  ) {
+    return pages[0];
+  }
+  const centerY = (viewRect.top + viewRect.bottom) / 2;
+  let bestNearest = null;
+  let bestDist = Infinity;
+  for (const item of pages) {
+    if (!item || !Number.isFinite(item.top) || !Number.isFinite(item.bottom)) continue;
+    const top = Math.min(item.top, item.bottom);
+    const bottom = Math.max(item.top, item.bottom);
+    if (centerY >= top && centerY <= bottom) {
+      return item;
+    }
+    const dist = centerY < top ? top - centerY : centerY - bottom;
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestNearest = item;
+    }
+  }
+  return bestNearest;
+}
+
+// v0.9.4: スクロール中の1フレーム描画予算（純関数）
+function splitPdfRenderBudget(items, budget = Infinity) {
+  const list = Array.isArray(items) ? items : [];
+  const cap =
+    budget === Infinity
+      ? list.length
+      : Number.isFinite(budget)
+        ? Math.max(0, Math.floor(budget))
+        : list.length;
+  const render = list.slice(0, cap);
+  const deferred = list.slice(cap);
+  return {
+    render,
+    deferred,
+    needsNextFrame: deferred.length > 0,
   };
 }
 
 // v0.9.0 柱A: キャンバスのビットマップ実寸を必要サイズへ合わせる（純関数寄りヘルパー）
-// 0×0 からの再確保・サイズ変更でビットマップが初期化されたときは _renderSig=null と _inkDirty=true を必ずセットする。
+// 0×0・1×1 からの再確保・サイズ変更でビットマップが初期化されたときは _renderSig=null と _inkDirty=true を必ずセットする。
 function ensureCanvasBacking(canvas, w, h) {
   if (!canvas) return false;
   const nextW =
@@ -966,11 +1053,17 @@ function ensureCanvasBacking(canvas, w, h) {
   return true;
 }
 
-// v0.9.0 柱A: 同期ループ内でキャンバスを 0×0 へ縮小してよいか判定するガード
-function canShrinkPdfCanvasBacking(activeCanvas, fingerScroll, pdfZoomSettleTimer) {
+// v0.9.0 柱A / v0.9.4: 同期ループ内でキャンバスを縮小・解放してよいか判定するガード
+function canShrinkPdfCanvasBacking(
+  activeCanvas,
+  fingerScroll,
+  pdfZoomSettleTimer,
+  scrollBusy = false
+) {
   return (
     !activeCanvas?._isDrawing &&
     (!fingerScroll || fingerScroll.state === "idle") &&
+    !scrollBusy &&
     pdfZoomSettleTimer == null
   );
 }
@@ -5304,6 +5397,10 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this.onPdfScroll = null;
     this.pdfZoomSettleTimer = null;
     this.pdfZoomSettleTarget = null;
+    this.pdfScrollSettleTimer = null; // v0.9.4: 最終 scroll から 150ms 後の本同期タイマー
+    this._lastPdfScrollAt = null; // v0.9.4: 最終 scroll 時刻 (ms)
+    this._pdfScrollDiagActive = null; // v0.9.4: 進行中スクロールの同期統計
+    this.lastPdfScrollDiag = null; // v0.9.4: 直前スクロールの同期統計
     this._activePdfOverlayPath = null;
     this._pdfRecentActive = null;
     this.mdResizeObserver = null;
@@ -5420,6 +5517,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this.cleanupUI();
     this.disconnectPageObserver({ flush: false });
     this.clearPdfZoomSettleTimer({ flush: false });
+    this.clearPdfScrollSettleTimer();
     this.disconnectMdObserver();
     if (this.inkIndexRefreshTimer) {
       window.clearTimeout(this.inkIndexRefreshTimer);
@@ -5828,8 +5926,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       ["ink", "canvas.pdf-direct-ink-canvas, canvas.gnote-ink-canvas, canvas.md-direct-ink-canvas"],
       ["img", "canvas.pdf-direct-img-canvas, canvas.gnote-img-canvas, canvas.md-direct-img-canvas"],
     ];
+    const placeholderMaxPx = PDF_ACTIVE_PLACEHOLDER_SIZE * PDF_ACTIVE_PLACEHOLDER_SIZE;
     const layerTotals = {
-      active: { count: 0, pixels: 0 },
+      active: { fullCount: 0, placeholderCount: 0, pixels: 0 },
       ink: { count: 0, pixels: 0 },
       img: { count: 0, pixels: 0 },
     };
@@ -5838,8 +5937,17 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     if (activeLeaf) {
       for (const [layer, layerSelector] of layerSelectors) {
         for (const c of activeLeaf.querySelectorAll(layerSelector)) {
-          const pixels = c.width * c.height;
-          if (pixels > 0) {
+          const pixels = (c.width || 0) * (c.height || 0);
+          const isPlaceholder = layer === "active" && pixels > 0 && pixels <= placeholderMaxPx;
+          const isFull = layer === "active" ? pixels > placeholderMaxPx : pixels > 0;
+          if (layer === "active") {
+            if (isFull) {
+              layerTotals.active.fullCount++;
+              layerTotals.active.pixels += pixels;
+            } else if (isPlaceholder) {
+              layerTotals.active.placeholderCount++;
+            }
+          } else if (pixels > 0) {
             layerTotals[layer].count++;
             layerTotals[layer].pixels += pixels;
           }
@@ -5850,18 +5958,43 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
             width: c.width,
             height: c.height,
             pixels,
+            backing: isFull ? "full" : isPlaceholder ? "placeholder" : "empty",
           });
         }
       }
     }
     const totalPixels = layerTotals.active.pixels + layerTotals.ink.pixels + layerTotals.img.pixels;
     const canvasLine = [
-      `active ${layerTotals.active.count}枚/${(layerTotals.active.pixels / 1e6).toFixed(1)}Mpx`,
+      `active フル${layerTotals.active.fullCount}枚+仮${layerTotals.active.placeholderCount}枚/${(layerTotals.active.pixels / 1e6).toFixed(1)}Mpx`,
       `ink ${layerTotals.ink.count}枚/${(layerTotals.ink.pixels / 1e6).toFixed(1)}Mpx`,
       `img ${layerTotals.img.count}枚/${(layerTotals.img.pixels / 1e6).toFixed(1)}Mpx`,
       `合計${(totalPixels / 1e6).toFixed(1)}Mpx≈${Math.round((totalPixels * 4) / (1024 * 1024))}MB`,
     ].join(" ");
-    const activeBackedCount = canvases.filter((c) => c.width * c.height > 0).length;
+    const activeFullCount = canvases.filter((c) => (c.width || 0) * (c.height || 0) > placeholderMaxPx).length;
+    const activePlaceholderCount = canvases.filter((c) => {
+      const px = (c.width || 0) * (c.height || 0);
+      return px > 0 && px <= placeholderMaxPx;
+    }).length;
+    const activeBackedCount = activeFullCount;
+    const scrollDiagRaw =
+      (this._pdfScrollDiagActive && this._pdfScrollDiagActive.syncCount > 0
+        ? this._pdfScrollDiagActive
+        : null) ||
+      this.lastPdfScrollDiag ||
+      null;
+    const scrollDiagSummary =
+      scrollDiagRaw && scrollDiagRaw.syncCount > 0
+        ? {
+            syncCount: scrollDiagRaw.syncCount,
+            avgMs: scrollDiagRaw.totalMs / scrollDiagRaw.syncCount,
+            maxMs: scrollDiagRaw.maxMs,
+            allocCount: scrollDiagRaw.allocCount,
+            activeAllocCount: scrollDiagRaw.activeAllocCount,
+            maxActiveFullCount: scrollDiagRaw.maxActiveFullCount,
+            maxActivePixels: scrollDiagRaw.maxActivePixels,
+            maxActiveMpx: scrollDiagRaw.maxActivePixels / 1e6,
+          }
+        : null;
     const summary = {
       kind,
       directWriteMode: this.directWriteMode,
@@ -5871,6 +6004,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       canvas: canvasLine,
       activeCanvasCount: canvases.length,
       activeCanvasBackedCount: activeBackedCount,
+      activeCanvasFullCount: activeFullCount,
+      activeCanvasPlaceholderCount: activePlaceholderCount,
+      lastPdfScrollDiag: scrollDiagSummary,
       canvases: details,
     };
     const centerHitDiag = this.diagnoseCenterElementFromPoint(kind, activeLeaf, canvases);
@@ -5896,6 +6032,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     } catch (_) {}
     const inkLine = this.formatInkDiagLine();
     const dockDragLine = this.formatDockDragDiagLine();
+    const scrollSyncLine = this.formatPdfScrollSyncDiagLine();
     const centerIdx =
       centerHitDiag.isActiveCanvas && centerHitDiag.hitEl
         ? canvases.indexOf(centerHitDiag.hitEl)
@@ -5917,7 +6054,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       ? `pointer-events:${primary.computedPointerEvents} / touch-action:${primary.computedTouchAction} / bound:${primary.inkBound}`
       : "active canvas なし";
     new Notice(
-      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: 要素${canvases.length}枚/確保${activeBackedCount}枚 (${firstMsg})\ncanvas: ${canvasLine}\n${centerHitDiag.line}\n${detailCopyStatus}\nモード: ${(INK_MODE_LABEL[this.inkMode] || this.inkMode)}\n指スクロール: ${this.fingerScroll?.lastClaimDiag || "(未記録)"}\nスクロール結果: ${this.fingerScroll?.lastScrollSessionDiag || "(未記録)"}\n直近タッチ: ${this.fingerScroll?.lastPointerDownDiag || "(未記録)"}\nPDF委譲: ${this.lastPdfCaptureDiag || "(未到達)"}\nハンドラ: ${this.lastHandlerDiag || "(未到達)"}\n${dockDragLine}\n${inkLine}`,
+      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: 要素${canvases.length}枚/フル${activeFullCount}枚+仮${activePlaceholderCount}枚 (${firstMsg})\ncanvas: ${canvasLine}\n${scrollSyncLine}\n${centerHitDiag.line}\n${detailCopyStatus}\nモード: ${(INK_MODE_LABEL[this.inkMode] || this.inkMode)}\n指スクロール: ${this.fingerScroll?.lastClaimDiag || "(未記録)"}\nスクロール結果: ${this.fingerScroll?.lastScrollSessionDiag || "(未記録)"}\n直近タッチ: ${this.fingerScroll?.lastPointerDownDiag || "(未記録)"}\nPDF委譲: ${this.lastPdfCaptureDiag || "(未到達)"}\nハンドラ: ${this.lastHandlerDiag || "(未到達)"}\n${dockDragLine}\n${inkLine}`,
       15000
     );
   }
@@ -8233,14 +8370,14 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     return { top: sr.top, bottom: sr.bottom, height };
   }
 
-  isPdfPageInViewportRange(pageEl, viewRect) {
+  isPdfPageInViewportRange(pageEl, viewRect, precomputedRect = null) {
     if (!viewRect || !Number.isFinite(viewRect.height) || viewRect.height <= 0) {
       return true;
     }
-    if (!pageEl || typeof pageEl.getBoundingClientRect !== "function") {
+    if (!pageEl || (!precomputedRect && typeof pageEl.getBoundingClientRect !== "function")) {
       return true;
     }
-    const pr = pageEl.getBoundingClientRect();
+    const pr = precomputedRect || pageEl.getBoundingClientRect();
     if (!pr || !Number.isFinite(pr.top) || !Number.isFinite(pr.bottom)) {
       return true;
     }
@@ -8252,6 +8389,108 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     return pr.bottom >= viewRect.top - buffer && pr.top <= viewRect.bottom + buffer;
   }
 
+  getPdfNow() {
+    return typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+  }
+
+  isPdfScrollCurrentlyBusy(now = this.getPdfNow()) {
+    return isPdfScrollBusy({
+      fingerScrollState: this.fingerScroll ? this.fingerScroll.state : "idle",
+      lastScrollAt: this._lastPdfScrollAt ?? null,
+      now,
+      settleMs: PDF_SCROLL_SETTLE_MS,
+    });
+  }
+
+  ensureActivePdfScrollDiagSession() {
+    if (!this._pdfScrollDiagActive) {
+      this._pdfScrollDiagActive = {
+        syncCount: 0,
+        totalMs: 0,
+        maxMs: 0,
+        allocCount: 0,
+        activeAllocCount: 0,
+        maxActiveFullCount: 0,
+        maxActivePixels: 0,
+      };
+    }
+    return this._pdfScrollDiagActive;
+  }
+
+  finishPdfScrollDiagSession() {
+    if (this._pdfScrollDiagActive) {
+      if (this._pdfScrollDiagActive.syncCount > 0) {
+        this.lastPdfScrollDiag = { ...this._pdfScrollDiagActive };
+      }
+      this._pdfScrollDiagActive = null;
+    }
+  }
+
+  formatPdfScrollSyncDiagLine() {
+    const d =
+      (this._pdfScrollDiagActive && this._pdfScrollDiagActive.syncCount > 0
+        ? this._pdfScrollDiagActive
+        : null) || this.lastPdfScrollDiag;
+    if (!d || !d.syncCount) {
+      return "スクロール同期: (未記録)";
+    }
+    const avgMs = d.totalMs / d.syncCount;
+    const maxMpx = (d.maxActivePixels || 0) / 1e6;
+    return `スクロール同期: ${d.syncCount}回 平均${avgMs.toFixed(1)}ms/最大${d.maxMs.toFixed(1)}ms | 確保${d.allocCount}回 | active最大${d.maxActiveFullCount}枚/${maxMpx.toFixed(1)}Mpx`;
+  }
+
+  clearPdfScrollSettleTimer() {
+    if (this.pdfScrollSettleTimer != null) {
+      window.clearTimeout(this.pdfScrollSettleTimer);
+      this.pdfScrollSettleTimer = null;
+    }
+  }
+
+  schedulePdfScrollSettle() {
+    this.clearPdfScrollSettleTimer();
+    this.pdfScrollSettleTimer = window.setTimeout(() => {
+      this.pdfScrollSettleTimer = null;
+      if (this.fingerScroll && this.fingerScroll.state !== "idle") {
+        this.schedulePdfScrollSettle();
+        return;
+      }
+      const now = this.getPdfNow();
+      if (
+        Number.isFinite(this._lastPdfScrollAt) &&
+        now - this._lastPdfScrollAt >= 0 &&
+        now - this._lastPdfScrollAt < PDF_SCROLL_SETTLE_MS
+      ) {
+        const remain = Math.max(1, Math.ceil(PDF_SCROLL_SETTLE_MS - (now - this._lastPdfScrollAt)));
+        this.pdfScrollSettleTimer = window.setTimeout(() => {
+          this.pdfScrollSettleTimer = null;
+          this.runPdfScrollSettleSync();
+        }, remain);
+        return;
+      }
+      this.runPdfScrollSettleSync();
+    }, PDF_SCROLL_SETTLE_MS);
+  }
+
+  runPdfScrollSettleSync() {
+    if (this.fingerScroll && this.fingerScroll.state !== "idle") {
+      this.schedulePdfScrollSettle();
+      return;
+    }
+    this.finishPdfScrollDiagSession();
+    if (this.getActiveTargetKind() === "pdf") {
+      this.syncDirectInkOverlays();
+    }
+  }
+
+  markPdfScrollActivity() {
+    const now = this.getPdfNow();
+    this._lastPdfScrollAt = now;
+    this.ensureActivePdfScrollDiagSession();
+    this.schedulePdfScrollSettle();
+  }
+
   attachPdfScrollListener(scrollEl) {
     if (!scrollEl || this.observedScrollEl === scrollEl) return;
     if (this.observedScrollEl && this.onPdfScroll) {
@@ -8260,6 +8499,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this.observedScrollEl = scrollEl;
     if (!this.onPdfScroll) {
       this.onPdfScroll = () => {
+        this.markPdfScrollActivity();
         this.scheduleInkSync();
       };
     }
@@ -8276,6 +8516,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
     this.observedScrollEl = null;
     this.observedRoot = null;
+    this.clearPdfScrollSettleTimer();
     this.clearPdfZoomSettleTimer({ flush });
   }
 
@@ -8729,6 +8970,14 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     const pages = Array.from(root.querySelectorAll(".page[data-page-number]"));
     if (!pages.length) return;
 
+    const syncStart = this.getPdfNow();
+    const scrollBusy = isOverride ? false : this.isPdfScrollCurrentlyBusy(syncStart);
+    if (!isOverride && !scrollBusy && this._pdfScrollDiagActive) {
+      this.finishPdfScrollDiagSession();
+    }
+    const scrollDiag = !isOverride && scrollBusy ? this.ensureActivePdfScrollDiagSession() : null;
+    const placeholderMaxPx = PDF_ACTIVE_PLACEHOLDER_SIZE * PDF_ACTIVE_PLACEHOLDER_SIZE;
+
     const scrollEl = this.getPdfScrollContainer(root, pages[0]);
     if (!isOverride && scrollEl) {
       this.attachPdfScrollListener(scrollEl);
@@ -8740,6 +8989,29 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       hasListener && this.isConfirmedPdfScrollContainer(scrollEl)
         ? this.getPdfViewportRect(scrollEl)
         : null;
+    const winH = typeof window !== "undefined" ? window.innerHeight || 0 : 0;
+    const centerViewRect =
+      viewRect || (winH > 0 ? { top: 0, bottom: winH, height: winH } : null);
+    const inViewportFlags = new Array(pages.length);
+    const centerCandidates = [];
+    for (let i = 0; i < pages.length; i++) {
+      const pageEl = pages[i];
+      const pr =
+        typeof pageEl.getBoundingClientRect === "function"
+          ? pageEl.getBoundingClientRect()
+          : null;
+      const inVp = this.isPdfPageInViewportRange(pageEl, viewRect, pr);
+      inViewportFlags[i] = inVp;
+      if (inVp && pageEl.clientWidth >= 20 && pageEl.clientHeight >= 20) {
+        centerCandidates.push({
+          pageEl,
+          top: pr && Number.isFinite(pr.top) ? pr.top : 0,
+          bottom: pr && Number.isFinite(pr.bottom) ? pr.bottom : pageEl.clientHeight || 0,
+        });
+      }
+    }
+    const currentPageEl = pickCurrentPdfPage(centerCandidates, centerViewRect)?.pageEl || null;
+
     const versions = this.getPdfInkVersions(pdfFile.path);
     const dynamicFeel = this.settings.dynamicStrokeFeel !== false ? 1 : 0;
     const tapeRevealed = this.tapeRevealed ? 1 : 0;
@@ -8748,7 +9020,20 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       this._pdfRecentActive = null;
     }
 
-    for (const pageEl of pages) {
+    const renderQueue = [];
+    let frameActiveFullCount = 0;
+    let frameActiveFullPixels = 0;
+    const trackActiveSample = (ac) => {
+      if (!ac) return;
+      const px = (ac.width || 0) * (ac.height || 0);
+      if (px > placeholderMaxPx) {
+        frameActiveFullCount++;
+        frameActiveFullPixels += px;
+      }
+    };
+
+    for (let i = 0; i < pages.length; i++) {
+      const pageEl = pages[i];
       const pageNumber = pageEl.getAttribute("data-page-number");
       if (!pageNumber) continue;
 
@@ -8829,10 +9114,10 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       const imgSig = `${pdfFile.path}|${pageNumber}|${cssW}|${cssH}|${dpr}|${imgVer}`;
       const inkSig = `${pdfFile.path}|${pageNumber}|${cssW}|${cssH}|${dpr}|${inkVer}|${dynamicFeel}|${tapeRevealed}`;
 
-      const inViewportRange = this.isPdfPageInViewportRange(pageEl, viewRect);
+      const inViewportRange = inViewportFlags[i];
 
       // P4: スクロールコンテナから上下 1.5 画面分以上外れているページはリサイズ・描画をスキップ
-      // v0.9.1 追補: 表示範囲外かつ直近・描画中・選択中でないページのみ active を 0×0 へ解放する
+      // v0.9.1 追補 / v0.9.4: 表示範囲外かつ直近・描画中・選択中でないページのみ active を 0×0 へ解放する（スクロール中は見送り）
       if (!activeCanvas._isDrawing && !inViewportRange) {
         if (
           imgCanvas._cssW !== cssW ||
@@ -8855,6 +9140,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           isDrawing: !!activeCanvas._isDrawing,
           hasSelection: !!canvas._pdfSelection,
           inViewportRange: false,
+          isCurrent: false,
+          scrollBusy,
           targetW: Math.max(1, Math.round(cssW * dpr)),
           targetH: Math.max(1, Math.round(cssH * dpr)),
         });
@@ -8862,7 +9149,12 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           offscreenBacking.active[0] === 0 &&
           offscreenBacking.active[1] === 0 &&
           (activeCanvas.width > 0 || activeCanvas.height > 0) &&
-          canShrinkPdfCanvasBacking(activeCanvas, this.fingerScroll, this.pdfZoomSettleTimer)
+          canShrinkPdfCanvasBacking(
+            activeCanvas,
+            this.fingerScroll,
+            this.pdfZoomSettleTimer,
+            scrollBusy
+          )
         ) {
           ensureCanvasBacking(activeCanvas, 0, 0);
         }
@@ -8873,6 +9165,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           this.clearPdfOverlayZoomTransform(canvas, activeCanvas, imgCanvas);
         }
         canvas._offscreenSkipped = true;
+        trackActiveSample(activeCanvas);
         continue;
       }
 
@@ -8954,6 +9247,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         if (needResize || canvas._inkDirty || canvas._renderSig !== inkSig) {
           canvas._inkDirty = true;
         }
+        trackActiveSample(activeCanvas);
         continue;
       }
 
@@ -8966,6 +9260,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       const pageTexts = inkData.texts?.[pageNumber] || [];
       const targetW = Math.max(1, Math.round(cssW * dpr));
       const targetH = Math.max(1, Math.round(cssH * dpr));
+      const isCurrent = pageEl === currentPageEl;
       const backing = decidePdfLayerBacking({
         strokes: pageStrokes,
         texts: pageTexts,
@@ -8974,20 +9269,159 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         isDrawing: !!activeCanvas._isDrawing,
         hasSelection: !!canvas._pdfSelection,
         inViewportRange,
+        isCurrent,
+        scrollBusy,
         targetW,
         targetH,
       });
-      // v0.9.0 柱A: 描画中・指スクロール/慣性中・ズーム静定待ち中は 0×0 縮小を見送る（確保は止めない）
+      // v0.9.0 柱A / v0.9.4: 描画中・スクロール中・ズーム静定待ち中は縮小・解放を見送る
       const allowShrink = canShrinkPdfCanvasBacking(
         activeCanvas,
         this.fingerScroll,
-        this.pdfZoomSettleTimer
+        this.pdfZoomSettleTimer,
+        scrollBusy
       );
+
+      // v0.9.4: active の段階確保（中央・直近・描画中・選択中はフル、表示範囲内その他は 1×1 仮確保、スクロール中は新規フル確保なし・縮小見送り）
+      const curActivePixels = (activeCanvas.width || 0) * (activeCanvas.height || 0);
+      const targetActiveW = backing.active[0];
+      const targetActiveH = backing.active[1];
+      const targetActivePixels = targetActiveW * targetActiveH;
+      if (targetActivePixels > placeholderMaxPx) {
+        if (ensureCanvasBacking(activeCanvas, targetActiveW, targetActiveH)) {
+          if (scrollDiag) {
+            scrollDiag.allocCount++;
+            scrollDiag.activeAllocCount++;
+          }
+        }
+      } else if (targetActivePixels > 0) {
+        if (curActivePixels === 0 || (curActivePixels > placeholderMaxPx && allowShrink)) {
+          ensureCanvasBacking(activeCanvas, targetActiveW, targetActiveH);
+        }
+      } else if (curActivePixels > 0) {
+        if (allowShrink) {
+          ensureCanvasBacking(activeCanvas, 0, 0);
+        }
+      }
+      trackActiveSample(activeCanvas);
+
+      // P2 + v0.9.4: 実際の ink/img 描画が必要なページだけ描画予算キューへ積む
+      const needImgAlloc =
+        backing.img[0] > 0 &&
+        backing.img[1] > 0 &&
+        (imgCanvas.width !== backing.img[0] || imgCanvas.height !== backing.img[1]);
+      const needInkAlloc =
+        backing.ink[0] > 0 &&
+        backing.ink[1] > 0 &&
+        (canvas.width !== backing.ink[0] || canvas.height !== backing.ink[1]);
+      const needImgRender =
+        !!imgCanvas._inkDirty || imgCanvas._renderSig !== imgSig || needImgAlloc;
+      const needInkRender =
+        !!canvas._inkDirty || canvas._renderSig !== inkSig || needInkAlloc;
+
+      if (!needImgRender && !needInkRender) {
+        continue;
+      }
+
+      const hasImgWork =
+        needImgAlloc ||
+        (needImgRender && (pageImages.length > 0 || (imgCanvas.width > 0 && imgCanvas.height > 0)));
+      const hasInkWork =
+        needInkAlloc ||
+        (needInkRender &&
+          (pageStrokes.length > 0 ||
+            pageTexts.length > 0 ||
+            (canvas.width > 0 && canvas.height > 0)));
+
+      if (!hasImgWork && !hasInkWork) {
+        if (needImgRender) {
+          imgCanvas._inkDirty = false;
+          imgCanvas._renderSig = imgSig;
+        }
+        if (needInkRender) {
+          canvas._inkDirty = false;
+          canvas._renderSig = inkSig;
+        }
+        continue;
+      }
+
+      renderQueue.push({
+        pageEl,
+        pageNumber,
+        cssW,
+        cssH,
+        dpr,
+        imgCanvas,
+        canvas,
+        activeCanvas,
+        pageImages,
+        pageStrokes,
+        pageTexts,
+        backing,
+        allowShrink,
+        imgVer,
+        inkVer,
+        imgSig,
+        inkSig,
+        needImgRender,
+        needInkRender,
+      });
+    }
+
+    const renderBudget = scrollBusy ? PDF_SCROLL_RENDER_BUDGET_PAGES : Infinity;
+    const { render: pagesToRender, deferred: deferredPages, needsNextFrame } =
+      splitPdfRenderBudget(renderQueue, renderBudget);
+
+    for (const item of deferredPages) {
+      if (item.needImgRender) item.imgCanvas._inkDirty = true;
+      if (item.needInkRender) item.canvas._inkDirty = true;
+    }
+
+    let scrollDiagRecorded = false;
+    const recordScrollDiag = () => {
+      if (!scrollDiag || scrollDiagRecorded) return;
+      scrollDiagRecorded = true;
+      const syncMs = Math.max(0, this.getPdfNow() - syncStart);
+      scrollDiag.syncCount += 1;
+      scrollDiag.totalMs += syncMs;
+      if (syncMs > scrollDiag.maxMs) scrollDiag.maxMs = syncMs;
+      if (frameActiveFullCount > scrollDiag.maxActiveFullCount) {
+        scrollDiag.maxActiveFullCount = frameActiveFullCount;
+      }
+      if (frameActiveFullPixels > scrollDiag.maxActivePixels) {
+        scrollDiag.maxActivePixels = frameActiveFullPixels;
+      }
+    };
+
+    for (const item of pagesToRender) {
+      const {
+        pageEl,
+        pageNumber,
+        cssW,
+        cssH,
+        dpr,
+        imgCanvas,
+        canvas,
+        activeCanvas,
+        pageImages,
+        pageStrokes,
+        backing,
+        allowShrink,
+        imgVer,
+        inkVer,
+        imgSig,
+        inkSig,
+        needImgRender,
+        needInkRender,
+      } = item;
+
       let imgShrinkDeferred = false;
       let inkShrinkDeferred = false;
 
       if (backing.img[0] > 0 && backing.img[1] > 0) {
-        ensureCanvasBacking(imgCanvas, backing.img[0], backing.img[1]);
+        if (ensureCanvasBacking(imgCanvas, backing.img[0], backing.img[1]) && scrollDiag) {
+          scrollDiag.allocCount++;
+        }
       } else if (imgCanvas.width > 0 || imgCanvas.height > 0) {
         if (allowShrink) {
           ensureCanvasBacking(imgCanvas, 0, 0);
@@ -8997,7 +9431,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
 
       if (backing.ink[0] > 0 && backing.ink[1] > 0) {
-        ensureCanvasBacking(canvas, backing.ink[0], backing.ink[1]);
+        if (ensureCanvasBacking(canvas, backing.ink[0], backing.ink[1]) && scrollDiag) {
+          scrollDiag.allocCount++;
+        }
       } else if (canvas.width > 0 || canvas.height > 0) {
         if (allowShrink) {
           ensureCanvasBacking(canvas, 0, 0);
@@ -9006,31 +9442,10 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         }
       }
 
-      if (backing.active[0] > 0 && backing.active[1] > 0) {
-        ensureCanvasBacking(activeCanvas, backing.active[0], backing.active[1]);
-      } else if (activeCanvas.width > 0 || activeCanvas.height > 0) {
-        if (allowShrink) {
-          ensureCanvasBacking(activeCanvas, 0, 0);
-        }
-      }
-
-      // P2: 前回描画時とシグネチャが同一かつ dirty でなければスキップ
-      const needImgRender = !!imgCanvas._inkDirty || imgCanvas._renderSig !== imgSig;
-      const needInkRender = !!canvas._inkDirty || canvas._renderSig !== inkSig;
-
-      if (!needImgRender && !needInkRender) {
-        continue;
-      }
-
-      if (deferRender || (!isOverride && this.pdfZoomSettleTimer !== null)) {
-        if (needImgRender) imgCanvas._inkDirty = true;
-        if (needInkRender) canvas._inkDirty = true;
-        continue;
-      }
-
       if (needImgRender) {
         const imgPromise = this.renderPdfPageImages(imgCanvas, pageImages);
         if (imgPromise && typeof imgPromise.then === "function") {
+          recordScrollDiag();
           await imgPromise;
           const curVersions = this.getPdfInkVersions(pdfFile.path);
           const curDynamicFeel = this.settings.dynamicStrokeFeel !== false ? 1 : 0;
@@ -9113,6 +9528,17 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
             canvas._renderSig = inkSig;
           }
         }
+      }
+    }
+
+    recordScrollDiag();
+    if (needsNextFrame) {
+      if (isOverride) {
+        if (root.isConnected !== false) {
+          requestAnimationFrame(() => this.syncDirectInkOverlays(overrideTarget));
+        }
+      } else {
+        this.scheduleInkSync();
       }
     }
   }
@@ -9318,7 +9744,12 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       if (tw > 0 && th > 0) {
         ensureCanvasBacking(activeCanvas, tw, th);
       }
-    } else if (!activeCanvas.width || !activeCanvas.height) {
+    } else if (
+      !activeCanvas.width ||
+      !activeCanvas.height ||
+      activeCanvas.width * activeCanvas.height <=
+        PDF_ACTIVE_PLACEHOLDER_SIZE * PDF_ACTIVE_PLACEHOLDER_SIZE
+    ) {
       return;
     }
     const ctx = get2dContext(activeCanvas, true);
@@ -14404,6 +14835,13 @@ module.exports.resolveDockDragInset = resolveDockDragInset;
 module.exports.decidePdfLayerBacking = decidePdfLayerBacking;
 module.exports.ensureCanvasBacking = ensureCanvasBacking;
 module.exports.canShrinkPdfCanvasBacking = canShrinkPdfCanvasBacking;
+module.exports.PDF_SCROLL_SETTLE_MS = PDF_SCROLL_SETTLE_MS;
+module.exports.PDF_SCROLL_RENDER_BUDGET_PAGES = PDF_SCROLL_RENDER_BUDGET_PAGES;
+module.exports.PDF_ACTIVE_STAGED_BACKING = PDF_ACTIVE_STAGED_BACKING;
+module.exports.PDF_ACTIVE_PLACEHOLDER_SIZE = PDF_ACTIVE_PLACEHOLDER_SIZE;
+module.exports.isPdfScrollBusy = isPdfScrollBusy;
+module.exports.pickCurrentPdfPage = pickCurrentPdfPage;
+module.exports.splitPdfRenderBudget = splitPdfRenderBudget;
 
 // ===========================================================================
 // Vault 内テンプレート選択モーダル（PDF・画像）
