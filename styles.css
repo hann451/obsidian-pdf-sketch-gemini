@@ -1,6 +1,25 @@
 /* ===== フローティング・ショートカットドック（GoodNotes風・上下左右配置対応） ===== */
 :root {
   --pdf-sketch-dock-top-offset: 172px;
+  --psk-r-sm: 8px;
+  --psk-r-md: 12px;
+  --psk-r-lg: 16px;
+  --psk-r-pill: 999px;
+  --psk-shadow-1: 0 2px 8px rgba(0, 0, 0, 0.08);
+  --psk-shadow-2: 0 8px 24px rgba(0, 0, 0, 0.18);
+  --psk-shadow-3: 0 12px 32px rgba(0, 0, 0, 0.28);
+  --psk-fs-xs: 10px;
+  --psk-fs-sm: 11px;
+  --psk-fs-md: 12px;
+  --psk-fs-lg: 14px;
+  --psk-tap: 44px;
+  --psk-dot-tap: 32px;
+  --psk-paper-bg: #ffffff;
+  --psk-overlay-scrim: rgba(0, 0, 0, 0.15);
+  --psk-selection-fill: rgba(var(--interactive-accent-rgb, 100, 150, 255), 0.18);
+  --psk-error-bg: rgba(var(--color-red-rgb, 217, 48, 37), 0.14);
+  --psk-swatch-ring: var(--background-primary);
+  --psk-swatch-outline: var(--background-modifier-border-hover, var(--background-modifier-border));
 }
 
 .pdf-sketch-dock {
@@ -22,8 +41,8 @@
   flex-direction: column;
   background: var(--background-primary);
   border: 1px solid var(--background-modifier-border);
-  border-radius: 16px;
-  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.26);
+  border-radius: var(--psk-r-lg);
+  box-shadow: var(--psk-shadow-2);
   box-sizing: border-box;
   pointer-events: auto;
 }
@@ -67,7 +86,11 @@
   width: 44px;
   min-height: 36px;
   padding: 2px;
-  border-radius: 10px;
+  border-radius: var(--psk-r-sm);
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  color: var(--text-normal);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -76,7 +99,87 @@
   cursor: pointer;
   position: relative;
   flex-shrink: 0;
-  overflow: hidden;
+  overflow: visible;
+  transition: transform 80ms ease, background-color 80ms ease, color 80ms ease;
+}
+
+/* タップ判定拡大（::before）：隣接方向は 100% + 間隔 を上限にし、隣ボタンへの重なりを防ぐ */
+.pdf-sketch-dock-btn::before,
+.pdf-sketch-dock-mini-btn::before,
+.pdf-sketch-popover-close::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
+/* 縦並び（右・左配置）：横は 44px、縦は gap 4px を超えない範囲で拡大 */
+.pdf-sketch-dock-btn::before {
+  width: max(100%, var(--psk-tap));
+  height: max(100%, min(var(--psk-tap), calc(100% + 4px)));
+}
+
+/* 戻す・進む（右・左通常は 2 列 grid gap 3px、上下 gap 4px）：隣ボタンに重ならない範囲で拡大 */
+.pdf-sketch-dock-mini-btn::before {
+  width: max(100%, min(var(--psk-tap), calc(100% + 3px)));
+  height: max(100%, min(var(--psk-tap), calc(100% + 4px)));
+}
+
+/* ポップオーバー閉じるボタン（単独配置）：44px × 44px */
+.pdf-sketch-popover-close::before {
+  min-width: var(--psk-tap);
+  min-height: var(--psk-tap);
+  width: max(100%, var(--psk-tap));
+  height: max(100%, var(--psk-tap));
+}
+
+.pdf-sketch-dock-btn.has-popover::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-width: 0 0 5px 5px;
+  border-color: transparent transparent currentColor transparent;
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.pdf-sketch-dock-btn.has-popover.is-active::after {
+  opacity: 0.92;
+}
+
+.pdf-sketch-dock-btn:active,
+.pdf-sketch-dock-mini-btn:active,
+.pdf-sketch-popover-close:active,
+.pdf-sketch-style-btn:active,
+.pdf-sketch-dock-size-btn:active,
+.pdf-sketch-eraser-mode-btn:active {
+  transform: scale(0.94);
+  background: var(--background-modifier-active-hover);
+}
+
+.pdf-sketch-dock-btn.is-active:active,
+.pdf-sketch-style-btn.is-active:active,
+.pdf-sketch-dock-size-btn.is-active:active,
+.pdf-sketch-eraser-mode-btn.is-active:active {
+  transform: scale(0.94);
+  background: var(--interactive-accent-hover, var(--interactive-accent));
+}
+
+.pdf-sketch-dock-btn:focus-visible,
+.pdf-sketch-dock-mini-btn:focus-visible,
+.pdf-sketch-popover-close:focus-visible,
+.pdf-sketch-quick-color-dot:focus-visible,
+.pdf-sketch-style-btn:focus-visible,
+.pdf-sketch-dock-size-btn:focus-visible,
+.pdf-sketch-eraser-mode-btn:focus-visible,
+.pdf-sketch-color-swatch:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 2px;
 }
 
 .pdf-sketch-dock .pdf-sketch-dock-btn svg {
@@ -111,7 +214,7 @@
 }
 
 .pdf-sketch-dock-main-label {
-  font-size: 9px;
+  font-size: var(--psk-fs-xs);
   line-height: 1.05;
   font-weight: 600;
   white-space: nowrap;
@@ -126,27 +229,49 @@
 
 .pdf-sketch-quick-colors {
   display: flex;
+  flex-direction: column;
+  align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 2px 0;
+  gap: 6px;
+  padding: 3px 0;
   flex-shrink: 0;
 }
 
 .pdf-sketch-quick-color-dot {
-  width: 12px;
-  height: 12px;
-  min-width: 0;
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
   padding: 0;
   border-radius: 50%;
-  border: 1.5px solid rgba(255, 255, 255, 0.9);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25);
+  border: 1.5px solid var(--psk-swatch-ring);
+  box-shadow: 0 0 0 1px var(--psk-swatch-outline);
   box-sizing: border-box;
   flex-shrink: 0;
   cursor: pointer;
+  position: relative;
+  overflow: visible;
+  transition: transform 80ms ease;
+}
+
+.pdf-sketch-quick-color-dot::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  min-width: var(--psk-dot-tap);
+  min-height: var(--psk-dot-tap);
+  width: var(--psk-dot-tap);
+  height: var(--psk-dot-tap);
+}
+
+.pdf-sketch-quick-color-dot:active {
+  transform: scale(0.94);
 }
 
 .pdf-sketch-quick-color-dot.is-active {
-  transform: scale(1.22);
+  transform: scale(1.18);
   box-shadow: 0 0 0 2px var(--interactive-accent);
 }
 
@@ -160,13 +285,19 @@
 .pdf-sketch-dock-mini-btn {
   height: 28px;
   padding: 0;
-  border-radius: 8px;
+  border-radius: var(--psk-r-sm);
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  color: var(--text-normal);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  overflow: hidden;
+  position: relative;
+  overflow: visible;
   cursor: pointer;
+  transition: transform 80ms ease, background-color 80ms ease, color 80ms ease;
 }
 
 .pdf-sketch-dock-collapse,
@@ -274,6 +405,35 @@
   height: 34px;
 }
 
+.pdf-sketch-dock.is-pos-top:not(.is-compact) .pdf-sketch-dock-btn.is-active,
+.pdf-sketch-dock.is-pos-bottom:not(.is-compact) .pdf-sketch-dock-btn.is-active,
+.pdf-sketch-dock.is-pos-top:not(.is-compact) .pdf-sketch-dock-btn.is-scroll-mode,
+.pdf-sketch-dock.is-pos-bottom:not(.is-compact) .pdf-sketch-dock-btn.is-scroll-mode {
+  width: auto;
+  min-width: 36px;
+  padding: 2px 8px;
+  flex-direction: row;
+  gap: 4px;
+}
+
+.pdf-sketch-dock.is-pos-top:not(.is-compact) .pdf-sketch-dock-btn.is-active .pdf-sketch-dock-main-label,
+.pdf-sketch-dock.is-pos-bottom:not(.is-compact) .pdf-sketch-dock-btn.is-active .pdf-sketch-dock-main-label,
+.pdf-sketch-dock.is-pos-top:not(.is-compact) .pdf-sketch-dock-btn.is-scroll-mode .pdf-sketch-dock-main-label,
+.pdf-sketch-dock.is-pos-bottom:not(.is-compact) .pdf-sketch-dock-btn.is-scroll-mode .pdf-sketch-dock-main-label {
+  display: inline;
+}
+
+.pdf-sketch-dock.is-pos-top:not(.is-compact) .pdf-sketch-dock-btn.is-active .pdf-sketch-btn-colorbar,
+.pdf-sketch-dock.is-pos-bottom:not(.is-compact) .pdf-sketch-dock-btn.is-active .pdf-sketch-btn-colorbar {
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 20px;
+  height: 2.5px;
+  margin-top: 0;
+}
+
 .pdf-sketch-dock.is-pos-top .pdf-sketch-dock-collapse,
 .pdf-sketch-dock.is-pos-top .pdf-sketch-dock-pos-btn,
 .pdf-sketch-dock.is-pos-bottom .pdf-sketch-dock-collapse,
@@ -285,7 +445,9 @@
 
 .pdf-sketch-dock.is-pos-top .pdf-sketch-quick-colors,
 .pdf-sketch-dock.is-pos-bottom .pdf-sketch-quick-colors {
-  padding: 0 3px;
+  flex-direction: row;
+  gap: 8px;
+  padding: 0 4px;
 }
 
 .pdf-sketch-dock.is-pos-top .pdf-sketch-dock-undoredo,
@@ -298,6 +460,15 @@
 .pdf-sketch-dock.is-pos-bottom .pdf-sketch-dock-mini-btn {
   width: 28px;
   height: 32px;
+}
+
+/* 横並び（上・下配置）：縦は 44px、横は gap 4px を超えない範囲で拡大 */
+.pdf-sketch-dock.is-pos-top .pdf-sketch-dock-btn::before,
+.pdf-sketch-dock.is-pos-bottom .pdf-sketch-dock-btn::before,
+.pdf-sketch-dock.is-pos-top .pdf-sketch-dock-mini-btn::before,
+.pdf-sketch-dock.is-pos-bottom .pdf-sketch-dock-mini-btn::before {
+  width: max(100%, min(var(--psk-tap), calc(100% + 4px)));
+  height: max(100%, var(--psk-tap));
 }
 
 .pdf-sketch-dock.is-pos-top .pdf-sketch-dock-subbar,
@@ -391,6 +562,12 @@
   min-width: 32px;
   height: 32px;
   min-height: 32px;
+}
+
+/* 畳み中は単独ボタンのため縦横 44px で判定確保 */
+.pdf-sketch-dock.is-collapsed .pdf-sketch-dock-btn.pdf-sketch-dock-collapse::before {
+  width: max(100%, var(--psk-tap));
+  height: max(100%, var(--psk-tap));
 }
 
 /* 畳み中のシェブロンは展開方向（辺の中央へ戻る向き）を向ける */
@@ -503,12 +680,12 @@
 
 .pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-right .pdf-sketch-quick-color-dot,
 .pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-left .pdf-sketch-quick-color-dot {
-  width: 14px;
-  height: 14px;
-  min-width: 0;
-  min-height: 0;
-  max-width: 14px;
-  max-height: 14px;
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+  max-width: 18px;
+  max-height: 18px;
   padding: 0;
   margin: 0;
   flex: 0 0 auto;
@@ -543,6 +720,13 @@
   box-sizing: border-box;
 }
 
+/* コンパクト右・左は戻す・進むも 1 列縦並び（gap 4px）なので横は 44px、縦は gap 4px 上限 */
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-right .pdf-sketch-dock-mini-btn::before,
+.pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-left .pdf-sketch-dock-mini-btn::before {
+  width: max(100%, var(--psk-tap));
+  height: max(100%, min(var(--psk-tap), calc(100% + 4px)));
+}
+
 .pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-top .pdf-sketch-dock-main,
 .pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-bottom .pdf-sketch-dock-main {
   width: auto;
@@ -573,7 +757,7 @@
   box-sizing: border-box;
   align-items: center;
   justify-content: center;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-top .pdf-sketch-dock-collapse,
@@ -630,12 +814,12 @@
 
 .pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-top .pdf-sketch-quick-color-dot,
 .pdf-sketch-dock.is-compact:not(.is-collapsed).is-pos-bottom .pdf-sketch-quick-color-dot {
-  width: 14px;
-  height: 14px;
-  min-width: 0;
-  min-height: 0;
-  max-width: 14px;
-  max-height: 14px;
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+  max-width: 18px;
+  max-height: 18px;
   padding: 0;
   margin: 0;
   flex: 0 0 auto;
@@ -667,7 +851,7 @@
   margin: 0;
   flex: 0 0 auto;
   box-sizing: border-box;
-  overflow: hidden;
+  overflow: visible;
 }
 
 /* ===== v0.8.1: 2次元ドラッグ追従＋最寄り辺吸着プレビュー ===== */
@@ -685,7 +869,7 @@
 
 .pdf-sketch-dock.is-dragging .pdf-sketch-dock-main {
   opacity: 0.84;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+  box-shadow: var(--psk-shadow-3);
   border-color: var(--interactive-accent);
 }
 
@@ -693,7 +877,7 @@
   position: fixed;
   z-index: 8999;
   pointer-events: none;
-  border-radius: 999px;
+  border-radius: var(--psk-r-pill);
   background: var(--interactive-accent);
   opacity: 0.72;
   box-shadow: 0 0 14px var(--interactive-accent);
@@ -756,7 +940,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 13px;
+  font-size: var(--psk-fs-lg);
   font-weight: 700;
   padding-bottom: 4px;
   border-bottom: 1px solid var(--background-modifier-border);
@@ -766,15 +950,22 @@
   width: 26px;
   height: 26px;
   padding: 0;
-  border-radius: 8px;
+  border-radius: var(--psk-r-sm);
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  color: var(--text-muted);
   display: flex;
   align-items: center;
   justify-content: center;
+  position: relative;
+  overflow: visible;
   cursor: pointer;
+  transition: transform 80ms ease, background-color 80ms ease, color 80ms ease;
 }
 
 .pdf-sketch-dock-section-title {
-  font-size: 11px;
+  font-size: var(--psk-fs-sm);
   font-weight: 600;
   color: var(--text-muted);
 }
@@ -786,7 +977,7 @@
 }
 
 .pdf-sketch-dock-size-val {
-  font-size: 11px;
+  font-size: var(--psk-fs-sm);
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -804,11 +995,15 @@
   justify-content: center;
   gap: 4px;
   padding: 7px 4px;
-  border-radius: 10px;
-  font-size: 11px;
+  border-radius: var(--psk-r-sm);
+  background: var(--background-secondary);
+  box-shadow: none;
+  border: 1px solid var(--background-modifier-border);
+  font-size: var(--psk-fs-sm);
   white-space: nowrap;
   cursor: pointer;
   min-height: 48px;
+  transition: transform 80ms ease, background-color 80ms ease, color 80ms ease;
 }
 
 .pdf-sketch-dock-tool-icon {
@@ -830,10 +1025,14 @@
   justify-content: center;
   gap: 5px;
   padding: 4px 6px;
-  border-radius: 8px;
-  font-size: 11px;
+  border-radius: var(--psk-r-sm);
+  background: var(--background-secondary);
+  box-shadow: none;
+  border: 1px solid var(--background-modifier-border);
+  font-size: var(--psk-fs-sm);
   cursor: pointer;
   height: 30px;
+  transition: transform 80ms ease, background-color 80ms ease, color 80ms ease;
 }
 
 .pdf-sketch-size-dot {
@@ -858,12 +1057,12 @@
   flex: 1;
   min-width: 0;
   height: 28px;
-  font-size: 11px;
+  font-size: var(--psk-fs-sm);
 }
 
 .pdf-sketch-myset-btn {
   padding: 4px 7px;
-  font-size: 11px;
+  font-size: var(--psk-fs-sm);
   white-space: nowrap;
 }
 
@@ -877,11 +1076,11 @@
   flex: 1;
   min-width: 0;
   height: 28px;
-  font-size: 11px;
+  font-size: var(--psk-fs-sm);
 }
 
 .pdf-sketch-myset-rmcolor {
-  font-size: 11px;
+  font-size: var(--psk-fs-sm);
   padding: 4px 8px;
   color: var(--text-muted);
 }
@@ -899,8 +1098,8 @@
   height: 28px;
   padding: 0;
   border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.92);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25);
+  border: 2px solid var(--psk-swatch-ring);
+  box-shadow: 0 0 0 1px var(--psk-swatch-outline);
   cursor: pointer;
   position: relative;
 }
@@ -933,17 +1132,21 @@
 
 .pdf-sketch-eraser-mode-btn {
   padding: 7px 6px;
-  font-size: 11px;
-  border-radius: 8px;
+  font-size: var(--psk-fs-sm);
+  border-radius: var(--psk-r-sm);
+  background: var(--background-secondary);
+  box-shadow: none;
+  border: 1px solid var(--background-modifier-border);
   white-space: nowrap;
   cursor: pointer;
+  transition: transform 80ms ease, background-color 80ms ease, color 80ms ease;
 }
 
 .pdf-sketch-popover-check {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--psk-fs-md);
   cursor: pointer;
 }
 
@@ -951,8 +1154,8 @@
 .pdf-sketch-lasso-paste-btn {
   width: 100%;
   padding: 7px 10px;
-  font-size: 12px;
-  border-radius: 8px;
+  font-size: var(--psk-fs-md);
+  border-radius: var(--psk-r-sm);
   cursor: pointer;
 }
 
@@ -1024,7 +1227,7 @@
   position: fixed;
   inset: 0;
   z-index: 9999;
-  background: rgba(0, 0, 0, 0.15);
+  background: var(--psk-overlay-scrim);
   touch-action: none;
 }
 
@@ -1039,14 +1242,14 @@
   padding: 6px;
   background: var(--background-primary);
   border: 1px solid var(--background-modifier-border);
-  border-radius: 12px;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25);
+  border-radius: var(--psk-r-md);
+  box-shadow: var(--psk-shadow-2);
 }
 
 .pdf-sketch-overlay-bar button {
   padding: 6px 12px;
-  font-size: 12px;
-  border-radius: 8px;
+  font-size: var(--psk-fs-md);
+  border-radius: var(--psk-r-sm);
   cursor: pointer;
 }
 
@@ -1065,7 +1268,7 @@
   position: fixed;
   display: none;
   border: 2px dashed var(--interactive-accent);
-  background: rgba(100, 150, 255, 0.18);
+  background: var(--psk-selection-fill);
   pointer-events: none;
 }
 
@@ -1077,9 +1280,9 @@
   background: var(--background-primary);
   color: var(--text-normal);
   padding: 8px 16px;
-  border-radius: 8px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
-  font-size: 13px;
+  border-radius: var(--psk-r-sm);
+  box-shadow: var(--psk-shadow-2);
+  font-size: var(--psk-fs-md);
   pointer-events: none;
   white-space: nowrap;
 }
@@ -1092,9 +1295,9 @@
   overflow-y: auto;
   background: var(--background-primary);
   border: 1px solid var(--background-modifier-border);
-  border-radius: 12px;
+  border-radius: var(--psk-r-md);
   padding: 14px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--psk-shadow-2);
   display: flex;
   flex-direction: column;
 }
@@ -1131,7 +1334,7 @@
 
 .pdf-sketch-title {
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--psk-fs-md);
   color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1147,7 +1350,7 @@
   width: auto;
   max-width: 100%;
   border: 1px solid var(--background-modifier-border);
-  border-radius: 6px;
+  border-radius: var(--psk-r-sm);
   display: block;
   margin-bottom: 8px;
 }
@@ -1162,7 +1365,7 @@
 
 .pdf-sketch-toolbar button {
   padding: 4px 10px;
-  font-size: 12px;
+  font-size: var(--psk-fs-md);
 }
 
 .pdf-sketch-toolbar button.is-active {
@@ -1172,7 +1375,7 @@
 
 .pdf-sketch-pen-only {
   margin-left: auto;
-  font-size: 12px;
+  font-size: var(--psk-fs-md);
   display: flex;
   align-items: center;
   gap: 4px;
@@ -1182,9 +1385,9 @@
   position: relative;
   height: 260px;
   border: 1px solid var(--background-modifier-border);
-  border-radius: 8px;
+  border-radius: var(--psk-r-sm);
   overflow: hidden;
-  background: #ffffff;
+  background: var(--psk-paper-bg);
   margin-bottom: 8px;
   flex-shrink: 0;
 }
@@ -1216,12 +1419,12 @@
   right: 8px;
   bottom: 6px;
   z-index: 3;
-  background: rgba(255, 255, 255, 0.85);
-  color: #444;
-  font-size: 11px;
+  background: var(--background-primary);
+  color: var(--text-muted);
+  font-size: var(--psk-fs-sm);
   padding: 2px 6px;
-  border-radius: 4px;
-  border: 1px solid #d0d7de;
+  border-radius: var(--psk-r-sm);
+  border: 1px solid var(--background-modifier-border);
   pointer-events: none;
 }
 
@@ -1231,7 +1434,7 @@
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 8px;
-  font-size: 12px;
+  font-size: var(--psk-fs-md);
   color: var(--text-muted);
   flex-wrap: wrap;
 }
@@ -1244,7 +1447,7 @@
 }
 
 .pdf-sketch-cache-badge {
-  font-size: 11px;
+  font-size: var(--psk-fs-sm);
   opacity: 0.85;
 }
 
@@ -1262,15 +1465,15 @@
 .pdf-sketch-status {
   margin-top: 8px;
   padding: 6px 10px;
-  border-radius: 6px;
-  font-size: 12px;
+  border-radius: var(--psk-r-sm);
+  font-size: var(--psk-fs-md);
   background: var(--background-secondary);
   color: var(--text-muted);
   word-break: break-word;
 }
 
 .pdf-sketch-status.is-error {
-  background: rgba(217, 48, 37, 0.14);
+  background: var(--psk-error-bg);
   color: var(--text-error);
 }
 
@@ -1278,7 +1481,7 @@
   margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--background-modifier-border);
-  font-size: 14px;
+  font-size: var(--psk-fs-lg);
   line-height: 1.6;
 }
 
@@ -1309,17 +1512,17 @@
   align-items: center;
   gap: 8px;
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--psk-fs-md);
   min-width: 0;
 }
 
 .gnote-page-count-badge {
-  font-size: 11px;
+  font-size: var(--psk-fs-sm);
   font-weight: 500;
   color: var(--text-muted);
   background: var(--background-secondary);
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: var(--psk-r-pill);
   border: 1px solid var(--background-modifier-border);
 }
 
@@ -1332,7 +1535,7 @@
 
 .gnote-topbar-actions button {
   padding: 4px 10px;
-  font-size: 12px;
+  font-size: var(--psk-fs-md);
 }
 
 .gnote-scroll-container {
@@ -1356,9 +1559,9 @@
 
 .gnote-page {
   position: relative;
-  background: #ffffff;
-  border-radius: 6px;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.16);
+  background: var(--psk-paper-bg);
+  border-radius: var(--psk-r-sm);
+  box-shadow: var(--psk-shadow-1);
   overflow: hidden;
   flex-shrink: 0;
   user-select: none;
@@ -1370,11 +1573,11 @@
   top: 8px;
   right: 10px;
   z-index: 5;
-  font-size: 11px;
-  color: #555;
-  background: rgba(255, 255, 255, 0.85);
-  border: 1px solid #d8dee6;
-  border-radius: 999px;
+  font-size: var(--psk-fs-sm);
+  color: var(--text-muted);
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--psk-r-pill);
   padding: 1px 8px;
   pointer-events: none;
 }
@@ -1429,8 +1632,8 @@
   padding: 5px 7px;
   background: var(--background-primary);
   border: 1px solid var(--background-modifier-border);
-  border-radius: 12px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  border-radius: var(--psk-r-md);
+  box-shadow: var(--psk-shadow-2);
   max-width: 92vw;
 }
 
@@ -1448,7 +1651,7 @@
 }
 
 .gnote-sel-sub-label {
-  font-size: 11px;
+  font-size: var(--psk-fs-sm);
   color: var(--text-muted);
   white-space: nowrap;
 }
@@ -1462,16 +1665,16 @@
   height: 22px;
   padding: 0;
   border-radius: 50%;
-  border: 1.5px solid rgba(255, 255, 255, 0.9);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25);
+  border: 1.5px solid var(--psk-swatch-ring);
+  box-shadow: 0 0 0 1px var(--psk-swatch-outline);
   cursor: pointer;
   position: relative;
 }
 
 .gnote-selection-bar button {
   padding: 4px 8px;
-  font-size: 11px;
-  border-radius: 7px;
+  font-size: var(--psk-fs-sm);
+  border-radius: var(--psk-r-sm);
   white-space: nowrap;
   cursor: pointer;
 }
@@ -1482,7 +1685,7 @@
   align-items: center;
   gap: 6px;
   margin-bottom: 8px;
-  font-size: 12px;
+  font-size: var(--psk-fs-md);
 }
 
 .pdf-sketch-folder-label {
@@ -1494,12 +1697,12 @@
   flex: 1;
   min-width: 0;
   height: 30px;
-  font-size: 12px;
+  font-size: var(--psk-fs-md);
 }
 
 .pdf-sketch-folder-newbtn {
   padding: 4px 8px;
-  font-size: 11px;
+  font-size: var(--psk-fs-sm);
   white-space: nowrap;
 }
 
@@ -1519,11 +1722,11 @@
   width: fit-content;
   margin: 18px auto 0;
   padding: 12px 22px;
-  border-radius: 999px;
+  border-radius: var(--psk-r-pill);
   background: var(--background-primary);
   border: 1px dashed var(--background-modifier-border);
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--psk-fs-md);
   cursor: pointer;
   transition: transform 0.15s ease, background 0.15s ease, color 0.15s ease,
     border-color 0.15s ease;
@@ -1536,7 +1739,7 @@
   color: var(--text-on-accent);
   border-style: solid;
   border-color: var(--interactive-accent);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--psk-shadow-1);
 }
 
 /* ===== 通常 Markdown ノート (.md) 直接書き込み＆画像レイヤー ===== */
@@ -1602,7 +1805,7 @@
   align-items: center;
   gap: 6px;
   font-weight: 600;
-  font-size: 14px;
+  font-size: var(--psk-fs-lg);
 }
 
 .pdf-ink-index-title-icon {
@@ -1613,18 +1816,18 @@
 
 .pdf-ink-index-refresh-btn {
   padding: 4px 7px;
-  border-radius: 6px;
+  border-radius: var(--psk-r-sm);
   cursor: pointer;
 }
 
 .pdf-ink-index-select {
   width: 100%;
   height: 30px;
-  font-size: 12px;
+  font-size: var(--psk-fs-md);
 }
 
 .pdf-ink-index-summary {
-  font-size: 11px;
+  font-size: var(--psk-fs-sm);
   color: var(--text-muted);
 }
 
@@ -1639,7 +1842,7 @@
   flex-direction: column;
   gap: 6px;
   padding: 8px;
-  border-radius: 10px;
+  border-radius: var(--psk-r-md);
   border: 1px solid var(--background-modifier-border);
   background: var(--background-secondary);
   cursor: pointer;
@@ -1649,7 +1852,7 @@
 .pdf-ink-index-card:hover {
   transform: translateY(-1px);
   border-color: var(--interactive-accent);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--psk-shadow-1);
 }
 
 .pdf-ink-index-thumb-wrap {
@@ -1657,10 +1860,10 @@
   width: fit-content;
   max-width: 100%;
   margin: 0 auto;
-  border-radius: 6px;
+  border-radius: var(--psk-r-sm);
   overflow: hidden;
   border: 1px solid var(--background-modifier-border);
-  background: #ffffff;
+  background: var(--psk-paper-bg);
 }
 
 .pdf-ink-index-canvas {
@@ -1683,7 +1886,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--psk-fs-md);
 }
 
 .pdf-ink-index-page {
@@ -1699,32 +1902,32 @@
 }
 
 .pdf-ink-index-badge {
-  font-size: 11px;
+  font-size: var(--psk-fs-sm);
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--psk-r-pill);
   background: var(--background-modifier-hover);
   color: var(--text-muted);
 }
 
 .pdf-ink-index-empty {
   padding: 16px 12px;
-  border-radius: 10px;
+  border-radius: var(--psk-r-md);
   border: 1px dashed var(--background-modifier-border);
   background: var(--background-secondary);
-  font-size: 12.5px;
+  font-size: var(--psk-fs-md);
   line-height: 1.6;
 }
 
 .pdf-ink-index-empty-sub {
   color: var(--text-muted);
-  font-size: 11.5px;
+  font-size: var(--psk-fs-sm);
 }
 
 /* ===== v0.7.0 追加UI（入力セレクト・図形・テキスト・スタンプ・文字起こし） ===== */
 .pdf-sketch-input-select {
   width: 100%;
   height: 30px;
-  font-size: 12px;
+  font-size: var(--psk-fs-md);
 }
 
 .pdf-sketch-shape-grid {
@@ -1742,8 +1945,8 @@
 
 .pdf-sketch-stamp-btn {
   padding: 10px 8px;
-  font-size: 13px;
-  border-radius: 10px;
+  font-size: var(--psk-fs-md);
+  border-radius: var(--psk-r-sm);
   cursor: pointer;
 }
 
@@ -1795,12 +1998,12 @@
 
 /* ===== v0.7.5 T1: 描画 / スクロール 切替ボタン ===== */
 .pdf-sketch-dock-scroll-label {
-  font-size: 8px;
-  letter-spacing: -0.3px;
+  font-size: var(--psk-fs-xs);
+  letter-spacing: 0;
 }
 
 .pdf-sketch-dock-btn.is-scroll-mode {
   background: var(--color-orange, #e0872b);
-  color: #fff;
+  color: var(--text-on-accent);
   border-color: var(--color-orange, #e0872b);
 }
