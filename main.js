@@ -66,6 +66,9 @@ const DEFAULT_SETTINGS = {
   dynamicStrokeFeel: true,
   includeFullPdfByDefault: true,
   dockPosition: "top",
+  dockOffsets: { right: 0.5, bottom: 0.5, left: 0.5, top: 0.5 },
+  dockCompact: false,
+  dockHiddenTools: [],
   // v0.7.5 T4: 辺ごとに「畳んだ時の寄せ先」を反対端へ切り替える (false=既定端 / true=反対端)
   dockCollapseOpposite: { right: false, left: false, top: false, bottom: false },
   dockCollapseNoticeShown: false,
@@ -79,6 +82,24 @@ const DOCK_POSITION_LABELS = {
   left: "左",
   top: "上",
 };
+const DOCK_TOOLS = [
+  { id: "mode", label: "編集 / 閲覧" },
+  { id: "scroll", label: "自動 / スクロール / 描画" },
+  { id: "pen", label: "ペン" },
+  { id: "highlight", label: "蛍光" },
+  { id: "eraser", label: "消しゴム" },
+  { id: "shape", label: "図形" },
+  { id: "text", label: "テキスト" },
+  { id: "stamp", label: "要素" },
+  { id: "laser", label: "レーザー" },
+  { id: "tape", label: "テープ" },
+  { id: "lasso", label: "投げ縄" },
+  { id: "image", label: "画像" },
+  { id: "crop", label: "切抜AI" },
+  { id: "index", label: "一覧" },
+  { id: "new", label: "新規ノート" },
+];
+const DOCK_TOOL_IDS = DOCK_TOOLS.map((tool) => tool.id);
 
 // v0.7.5 T3: 自プラグインのモーダル目印クラス（ドック自動非表示の除外判定に使う）
 const OWN_MODAL_CLASS = "pdf-sketch-own-modal";
@@ -5000,8 +5021,12 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       this.app.workspace.on("layout-change", () => this.scheduleInkSync())
     );
 
-    this.onWindowResize = () => this.scheduleInkSync();
+    this.onWindowResize = () => {
+      this.applyDockPosition();
+      this.scheduleInkSync();
+    };
     window.addEventListener("resize", this.onWindowResize);
+    window.addEventListener("orientationchange", this.onWindowResize);
     this.fingerScroll.attach(); // v0.7.6
 
     window.setTimeout(() => this.onWorkspaceChanged(), 400);
@@ -5009,6 +5034,11 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
   onunload() {
     this.fingerScroll?.detach(); // v0.7.6
+    this.cancelDockPositionDrag();
+    if (this._dockPositionClickResetTimer) {
+      window.clearTimeout(this._dockPositionClickResetTimer);
+      this._dockPositionClickResetTimer = null;
+    }
     this.teardownDockOverlayWatcher();
     this.cleanupUI();
     this.disconnectPageObserver({ flush: false });
@@ -5024,6 +5054,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       this.syncRafId = null;
     }
     window.removeEventListener("resize", this.onWindowResize);
+    window.removeEventListener("orientationchange", this.onWindowResize);
     for (const timer of this.saveTimers.values()) {
       window.clearTimeout(timer);
     }
@@ -5551,6 +5582,19 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     return this.normalizeDockPosition(this.settings?.dockPosition);
   }
 
+  normalizeDockOffsets(offsets) {
+    const source = offsets && typeof offsets === "object" ? offsets : {};
+    const result = {};
+    for (const pos of DOCK_POSITIONS) {
+      const value = source[pos];
+      result[pos] =
+        typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1
+          ? value
+          : 0.5;
+    }
+    return result;
+  }
+
   applyDockPosition() {
     if (!this.dockEl) return;
     const pos = this.getDockPosition();
@@ -5561,6 +5605,42 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     const endSide = this.getDockCollapseEnd(pos);
     for (const e of ["top", "right", "bottom", "left"]) {
       this.dockEl.toggleClass(`is-end-${e}`, e === endSide);
+    }
+    this.dockEl.toggleClass("is-compact", this.settings?.dockCompact === true);
+    for (const tool of DOCK_TOOLS) {
+      this.dockToolButtons?.get(tool.id)?.toggleClass(
+        "is-tool-hidden",
+        this.settings?.dockHiddenTools?.includes(tool.id) === true
+      );
+    }
+    if (this.dockCollapsed) {
+      this.dockEl.style.removeProperty("top");
+      this.dockEl.style.removeProperty("left");
+    } else {
+      const offsets = this.normalizeDockOffsets(this.settings?.dockOffsets);
+      const horizontalEdge = pos === "top" || pos === "bottom";
+      const viewportSize = horizontalEdge
+        ? Number(window.innerWidth) || document.documentElement?.clientWidth || 1
+        : Number(window.innerHeight) || document.documentElement?.clientHeight || 1;
+      const rect = this.dockMainEl?.getBoundingClientRect
+        ? this.dockMainEl.getBoundingClientRect()
+        : { width: 0, height: 0 };
+      const dockSize = horizontalEdge ? rect.width : rect.height;
+      const minCenter = 8 + dockSize / 2;
+      const maxCenter = viewportSize - 8 - dockSize / 2;
+      const requestedCenter = offsets[pos] * viewportSize;
+      const clampedCenter =
+        maxCenter < minCenter
+          ? viewportSize / 2
+          : Math.min(maxCenter, Math.max(minCenter, requestedCenter));
+      const percentage = `${(clampedCenter / viewportSize) * 100}%`;
+      if (horizontalEdge) {
+        this.dockEl.style.removeProperty("top");
+        this.dockEl.style.left = percentage;
+      } else {
+        this.dockEl.style.removeProperty("left");
+        this.dockEl.style.top = percentage;
+      }
     }
     this.updateDockCollapseButton();
     if (this.dockPosBtn) {
@@ -5573,6 +5653,96 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     if (this.openPopover === "dockpos") {
       this.renderDockPopover();
     }
+  }
+
+  beginDockPositionDrag(event) {
+    if (event.button !== undefined && event.button !== 0) return;
+    if (event.isPrimary === false || this.dockCollapsed || !this.dockEl) return;
+    this.cancelDockPositionDrag();
+    const rect = this.dockMainEl?.getBoundingClientRect
+      ? this.dockMainEl.getBoundingClientRect()
+      : { left: 0, top: 0, width: 0, height: 0 };
+    const drag = {
+      pointerId: event.pointerId,
+      pos: this.getDockPosition(),
+      startX: event.clientX,
+      startY: event.clientY,
+      startCenter:
+        this.getDockPosition() === "top" || this.getDockPosition() === "bottom"
+          ? rect.left + rect.width / 2
+          : rect.top + rect.height / 2,
+      started: false,
+      move: null,
+      end: null,
+      cancel: null,
+    };
+    drag.move = (moveEvent) => {
+      if (moveEvent.pointerId !== drag.pointerId) return;
+      const horizontalEdge = drag.pos === "top" || drag.pos === "bottom";
+      const delta = horizontalEdge
+        ? moveEvent.clientX - drag.startX
+        : moveEvent.clientY - drag.startY;
+      if (!drag.started && Math.abs(delta) <= 6) return;
+      drag.started = true;
+      moveEvent.preventDefault?.();
+      moveEvent.stopPropagation?.();
+      const viewportSize = horizontalEdge
+        ? Number(window.innerWidth) || document.documentElement?.clientWidth || 1
+        : Number(window.innerHeight) || document.documentElement?.clientHeight || 1;
+      const center = drag.startCenter + delta;
+      this.settings.dockOffsets = this.normalizeDockOffsets(this.settings.dockOffsets);
+      this.settings.dockOffsets[drag.pos] = center / viewportSize;
+      this.applyDockPosition();
+    };
+    drag.end = (endEvent) => {
+      if (endEvent.pointerId !== drag.pointerId) return;
+      drag.move(endEvent);
+      const finished = this.clearDockPositionDrag();
+      if (!finished?.started) return;
+      this._suppressDockPositionClick = true;
+      if (this._dockPositionClickResetTimer) {
+        window.clearTimeout(this._dockPositionClickResetTimer);
+      }
+      this._dockPositionClickResetTimer = window.setTimeout(() => {
+        this._suppressDockPositionClick = false;
+        this._dockPositionClickResetTimer = null;
+      }, 0);
+      this.saveSettings();
+    };
+    drag.cancel = drag.end;
+    this._dockPositionDrag = drag;
+    window.addEventListener("pointermove", drag.move);
+    window.addEventListener("pointerup", drag.end);
+    window.addEventListener("pointercancel", drag.cancel);
+  }
+
+  clearDockPositionDrag() {
+    const drag = this._dockPositionDrag;
+    if (!drag) return null;
+    window.removeEventListener("pointermove", drag.move);
+    window.removeEventListener("pointerup", drag.end);
+    window.removeEventListener("pointercancel", drag.cancel);
+    this._dockPositionDrag = null;
+    return drag;
+  }
+
+  cancelDockPositionDrag() {
+    this.clearDockPositionDrag();
+  }
+
+  setDockToolHidden(id, hidden) {
+    if (!DOCK_TOOL_IDS.includes(id)) return;
+    const hiddenTools = new Set(
+      Array.isArray(this.settings.dockHiddenTools) ? this.settings.dockHiddenTools : []
+    );
+    if (hidden) hiddenTools.add(id);
+    else hiddenTools.delete(id);
+    this.settings.dockHiddenTools = Array.from(hiddenTools).filter((toolId) =>
+      DOCK_TOOL_IDS.includes(toolId)
+    );
+    this.dockToolButtons?.get(id)?.toggleClass("is-tool-hidden", hidden);
+    const popoverTool = { pen: "pen", highlight: "highlighter", eraser: "eraser", shape: "shape", lasso: "lasso" }[id];
+    if (hidden && this.openPopover === popoverTool) this.closeDockPopover();
   }
 
   // v0.7.5 T4: 辺ごとの畳み先。既定: 縦バー(左/右)→上端、横バー上辺→右端、横バー下辺→左端。
@@ -5604,6 +5774,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
     this.dockCollapsed = !!collapsed;
     this.dockEl.toggleClass("is-collapsed", this.dockCollapsed);
+    this.applyDockPosition();
     this.updateDockCollapseButton();
     this.renderDockPopover();
     if (this.dockCollapsed && !this.settings.dockCollapseNoticeShown) {
@@ -5703,6 +5874,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     if (this.dockEl) this.dockEl.remove();
     this.dockPosBtn = null;
     this.dockCollapseBtn = null;
+    this.dockMainEl = null;
 
     const dock = document.body.createDiv({ cls: "pdf-sketch-dock" });
     this.dockEl = dock;
@@ -5712,6 +5884,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this.penSubBarEl = popoverEl;
 
     const mainBar = dock.createDiv({ cls: "pdf-sketch-dock-main" });
+    this.dockMainEl = mainBar;
 
     const collapseBtn = mainBar.createEl("button", {
       cls: "pdf-sketch-dock-btn pdf-sketch-dock-collapse",
@@ -5728,16 +5901,28 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     });
     this.dockPosBtn = posBtn;
     setIconWithFallback(posBtn, "move", 14);
+    posBtn.addEventListener("pointerdown", (event) => this.beginDockPositionDrag(event));
     posBtn.onclick = () => {
+      if (this._suppressDockPositionClick) {
+        this._suppressDockPositionClick = false;
+        if (this._dockPositionClickResetTimer) {
+          window.clearTimeout(this._dockPositionClickResetTimer);
+          this._dockPositionClickResetTimer = null;
+        }
+        return;
+      }
       this.openPopover = this.openPopover === "dockpos" ? null : "dockpos";
       this.renderDockPopover();
     };
 
-    const makeMainBtn = (icon, label, title, onClick) => {
+    this.dockToolButtons = new Map();
+    const makeMainBtn = (id, icon, label, title, onClick) => {
       const btn = mainBar.createEl("button", {
         cls: "pdf-sketch-dock-btn",
-        attr: { title },
+        attr: { title, "data-dock-tool": id },
       });
+      btn.toggleClass("is-tool-hidden", this.settings.dockHiddenTools.includes(id));
+      this.dockToolButtons.set(id, btn);
       const ic = btn.createSpan({ cls: "pdf-sketch-dock-main-icon" });
       setIconWithFallback(ic, icon, 17);
       const lbl = btn.createSpan({ cls: "pdf-sketch-dock-main-label", text: label });
@@ -5750,6 +5935,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     // 1. 編集 / 閲覧モード切替
     this.dockModeObj = makeMainBtn(
+      "mode",
       "edit-3",
       "編集",
       "ペン編集モード / 閲覧モード切替",
@@ -5761,6 +5947,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     // 1b. 自動 / 閲覧 / 描画 の3状態切替（v0.7.5 T1 → v0.7.6。セッション内のみ・永続化しない）
     this.dockScrollObj = makeMainBtn(
+      "scroll",
       INK_MODE_ICON.auto,
       INK_MODE_LABEL.auto,
       INK_MODE_TITLE.auto,
@@ -5770,6 +5957,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     // 2. ペン（種類・太さ・マイセット）
     this.dockPenObj = makeMainBtn(
+      "pen",
       "pen",
       "ペン",
       "ペン（もう1回タップで種類・太さ・色セット）",
@@ -5806,6 +5994,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     // 3. 蛍光ペン
     this.dockHighlightObj = makeMainBtn(
+      "highlight",
       "highlighter",
       "蛍光",
       "蛍光マーカー（もう1回タップで太さ・色）",
@@ -5840,6 +6029,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     // 4. 消しゴム（ペンから完全分離）
     this.dockEraserObj = makeMainBtn(
       "eraser",
+      "eraser",
       "消しゴム",
       "消しゴム（もう1回タップでストローク/部分切替）",
       () => {
@@ -5864,6 +6054,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     // 5. 図形ツール
     this.dockShapeObj = makeMainBtn(
+      "shape",
       "shapes",
       "図形",
       "図形ツール（もう1回タップで種類選択）",
@@ -5889,6 +6080,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     // 6. テキストボックス
     this.dockTextObj = makeMainBtn(
+      "text",
       "type",
       "テキスト",
       "テキストボックス（ページをタップして入力・PDF/手書きノート対応）",
@@ -5914,6 +6106,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     // 7. 要素 / スタンプ挿入
     this.dockStampObj = makeMainBtn(
+      "stamp",
       "sparkles",
       "要素",
       "スタンプ・付箋などの要素を中央に挿入",
@@ -5930,6 +6123,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     // 8. レーザーポインター
     this.dockLaserObj = makeMainBtn(
+      "laser",
       "laser",
       "レーザー",
       "レーザーポインター（保存されません）",
@@ -5950,6 +6144,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     // 9. 暗記テープ 表示/隠す切替
     this.dockTapeRevealObj = makeMainBtn(
+      "tape",
       "eye",
       "テープ",
       "暗記テープの表示 / 透かし切替",
@@ -5968,6 +6163,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     // 10. 投げ縄
     this.dockLassoObj = makeMainBtn(
+      "lasso",
       "lasso",
       "投げ縄",
       "投げ縄ツール（もう1回タップで対象・貼り付け）",
@@ -5993,6 +6189,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     // 6. 画像追加（全PDF・手書きノート・Markdown対応）
     this.dockImageObj = makeMainBtn(
+      "image",
       "image-plus",
       "画像",
       "画像を追加（すべてのPDF・手書きノート・Markdown対応）",
@@ -6005,6 +6202,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     // 7. 範囲切り抜きAI
     this.dockCropObj = makeMainBtn(
+      "crop",
       "crop",
       "切抜AI",
       "範囲切り取り（四角・投げ縄）＋メモ・AI質問",
@@ -6033,6 +6231,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     // 9. 手書きページ一覧（逆引きサムネ）
     this.dockIndexObj = makeMainBtn(
+      "index",
       "layers",
       "一覧",
       "手書きページ逆引きサムネ一覧を開閉",
@@ -6045,6 +6244,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     // 10. 新規ノート作成
     makeMainBtn(
+      "new",
       "file-plus-2",
       "新規",
       "新規ノート作成（GoodNotes風 / A4 PDF / テンプレート）",
@@ -6564,6 +6764,15 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           await this.saveSettings();
         };
       });
+      const compactBtn = pop.createEl("button", {
+        text: "コンパクト表示",
+        cls: `pdf-sketch-eraser-mode-btn${this.settings.dockCompact ? " is-active" : ""}`,
+      });
+      compactBtn.onclick = async () => {
+        this.settings.dockCompact = !this.settings.dockCompact;
+        this.applyDockPosition();
+        await this.saveSettings();
+      };
     }
   }
 
@@ -12855,6 +13064,11 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       this.settings.tapeColor = "#ffd66e";
     }
     this.settings.dockPosition = this.normalizeDockPosition(this.settings.dockPosition);
+    this.settings.dockOffsets = this.normalizeDockOffsets(this.settings.dockOffsets);
+    this.settings.dockCompact = this.settings.dockCompact === true;
+    this.settings.dockHiddenTools = Array.isArray(this.settings.dockHiddenTools)
+      ? [...new Set(this.settings.dockHiddenTools.filter((id) => DOCK_TOOL_IDS.includes(id)))]
+      : [];
     const rawOpp =
       this.settings.dockCollapseOpposite && typeof this.settings.dockCollapseOpposite === "object"
         ? this.settings.dockCollapseOpposite
@@ -13448,6 +13662,20 @@ class PdfSketchSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           });
         });
+    }
+
+    containerEl.createEl("h3", { text: "ツールバーの表示ツール" });
+    for (const tool of DOCK_TOOLS) {
+      new Setting(containerEl)
+        .setName(tool.label)
+        .addToggle((toggle) =>
+          toggle
+            .setValue(!this.plugin.settings.dockHiddenTools.includes(tool.id))
+            .onChange(async (visible) => {
+              this.plugin.setDockToolHidden(tool.id, !visible);
+              await this.plugin.saveSettings();
+            })
+        );
     }
 
     new Setting(containerEl)

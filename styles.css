@@ -74,6 +74,10 @@
   flex-shrink: 0;
 }
 
+.pdf-sketch-dock-btn.is-tool-hidden {
+  display: none;
+}
+
 .pdf-sketch-dock-main-icon {
   display: flex;
   align-items: center;
@@ -140,6 +144,10 @@
   min-height: 26px;
   height: 26px;
   color: var(--text-muted);
+}
+
+.pdf-sketch-dock-pos-btn {
+  touch-action: none;
 }
 
 .pdf-sketch-dock-collapse svg {
@@ -366,6 +374,39 @@
 
 .pdf-sketch-dock.is-collapsed.is-end-bottom .pdf-sketch-dock-collapse svg {
   transform: rotate(90deg);
+}
+
+.pdf-sketch-dock.is-compact .pdf-sketch-dock-main-label {
+  display: none;
+}
+
+.pdf-sketch-dock.is-compact .pdf-sketch-dock-main {
+  max-height: 78vh;
+  max-width: 78vw;
+}
+
+.pdf-sketch-dock.is-compact.is-pos-right .pdf-sketch-dock-main,
+.pdf-sketch-dock.is-compact.is-pos-left .pdf-sketch-dock-main {
+  width: 44px;
+  max-height: 78vh;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.pdf-sketch-dock.is-compact.is-pos-right .pdf-sketch-dock-btn,
+.pdf-sketch-dock.is-compact.is-pos-left .pdf-sketch-dock-btn {
+  width: 34px;
+  min-height: 36px;
+  height: 36px;
+}
+
+.pdf-sketch-dock.is-compact.is-pos-top .pdf-sketch-dock-main,
+.pdf-sketch-dock.is-compact.is-pos-bottom .pdf-sketch-dock-main {
+  width: auto;
+  max-width: 78vw;
+  max-height: none;
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 
 /* ===== v0.7.5 T3: 設定・モーダル表示中はドックを隠す（opacity / visibility / pointer-events のみ） ===== */
