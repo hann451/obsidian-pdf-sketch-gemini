@@ -107,6 +107,36 @@ const DOCK_SNAP_CROSS_GATE_RATIO = 0.3;
 const DOCK_SNAP_CROSS_GATE_RELAX_PX = 24;
 const DOCK_SNAP_CROSS_POINTER_ZONE_PX = 48;
 const DOCK_DRAG_THRESHOLD_PX = 6;
+const DOCK_DRAG_THRESHOLD_TOUCH_PX = 10;
+const DOCK_POS_TAP_CLICK_IGNORE_MS = 600;
+const DOCK_POS_DRAG_CLICK_SUPPRESS_MS = 400;
+const DOCK_POS_EVENT_LOG_MAX = 12;
+
+function shouldCloseOnPointerDown({ isOpen, path, insideEls = [], ownerEl = null } = {}) {
+  if (!isOpen) return false;
+  const list = Array.isArray(path) ? path : [];
+  const inside = Array.isArray(insideEls) ? insideEls : [];
+  if (inside.some((el) => el && list.includes(el))) return false;
+  if (ownerEl && list.includes(ownerEl)) return false;
+  return true;
+}
+
+function getPointerEventPath(e) {
+  if (!e) return [];
+  if (typeof e.composedPath === "function") {
+    try {
+      const p = e.composedPath();
+      if (Array.isArray(p) && p.length > 0) return p;
+    } catch (_) {}
+  }
+  const path = [];
+  let cur = e.target || null;
+  while (cur) {
+    path.push(cur);
+    cur = cur.parentNode || cur.parentElement || null;
+  }
+  return path;
+}
 
 function resolveNearestDockEdge(
   x,
@@ -2135,6 +2165,10 @@ const FINGER_SCROLL = Object.freeze({
   V_MIN: 0.04, // px/ms（これ未満で慣性停止）
   STALE_POINTER_MS: 15000, // 離脱イベントを取りこぼしたポインタ記録の掃除
 });
+const FINGER_SCROLL_WATCHDOG_NON_IDLE_MS = 3000;
+const FINGER_SCROLL_WATCHDOG_INERTIA_STALL_MS = 1000;
+const PDF_ACTIVE_POINTER_STALE_MS = 1500;
+const FINGER_SCROLL_CLAIM_HISTORY_MAX = 8;
 
 /**
  * 指スクロール・コントローラ（プラグインに1つ。3面の pointerdown ハンドラから claim() を呼ぶ）。
@@ -2158,10 +2192,14 @@ class FingerScrollController {
     this.cooldownUntil = 0;
     this.cand = null;
     this.lastClaimDiag = "";
+    this.claimHistory = []; // v0.9.5: 直近8件の claim 結果履歴
     this.lastPointerDownDiag = "";
     this.lastScrollSessionDiag = "";
     this.lastExplicitScroller = null;
     this.inertia = null;
+    this.recoveryCount = 0; // v0.9.5: 自己回復回数
+    this.lastRecoveryReason = ""; // v0.9.5: 直近の自己回復理由
+    this.lastRecoveryAt = null;
     this._attached = false;
     this._h = {
       down: (e) => this.onPointerDown(e),
@@ -2171,7 +2209,10 @@ class FingerScrollController {
       vis: () => {
         if (this.doc && this.doc.visibilityState === "hidden") this.onModeChange();
       },
-      blur: () => this.onModeChange(),
+      blur: (e) => {
+        if (!e || e.target !== this.target) return;
+        this.onModeChange();
+      },
       pagehide: () => this.onModeChange(), // v0.7.6 fix: ページ離脱/BFCache 入りでも完全リセット
     };
   }
@@ -2239,6 +2280,94 @@ class FingerScrollController {
     this.penIds.clear();
   }
 
+  // ---- v0.9.5: 自己回復・ウォッチドッグ・診断 ----
+  recordRecovery(reason = "unknown", t = this.now()) {
+    this.recoveryCount++;
+    this.lastRecoveryReason = reason || "unknown";
+    this.lastRecoveryAt = t;
+  }
+
+  recover(reason = "watchdog", t = this.now()) {
+    this.stopInertia();
+    this.cancelCandidate({ rewind: false, reason, t });
+    this.suppressed.clear();
+    this.multiBlock = false;
+    this.touching.clear();
+    this.penIds.clear();
+    this.recordRecovery(reason, t);
+  }
+
+  isWatchdogStalled(t = this.now()) {
+    if (this.inertia) {
+      return t - this.inertia.last > FINGER_SCROLL_WATCHDOG_INERTIA_STALL_MS;
+    }
+    if (this.cand) {
+      return !this.touching.has(this.cand.id);
+    }
+    return false;
+  }
+
+  recordClaimDiag(text) {
+    this.lastClaimDiag = text;
+    this.claimHistory.push({ at: Date.now(), text });
+    if (this.claimHistory.length > FINGER_SCROLL_CLAIM_HISTORY_MAX) {
+      this.claimHistory.shift();
+    }
+  }
+
+  getDiagSnapshot(t = this.now()) {
+    const cand = this.cand
+      ? {
+          id: this.cand.id,
+          ageMs: Math.max(0, Math.round(t - (this.cand.createdAt ?? this.cand.lastMoveT ?? t))),
+          scrolling: !!this.cand.scrolling,
+          captureLost: !!this.cand.captureLost,
+          sinceMoveMs: Math.max(0, Math.round(t - (this.cand.lastMoveT ?? t))),
+          inTouching: this.touching.has(this.cand.id),
+        }
+      : null;
+    const touching = Array.from(this.touching.entries()).map(([id, rec]) => ({
+      id,
+      type: rec.type || "?",
+      ageMs: Math.max(0, Math.round(t - rec.seen)),
+      isPen: this.penIds.has(id),
+    }));
+    const cooldownRemainMs = Math.max(0, Math.round(this.cooldownUntil - t));
+    const inertia = this.inertia
+      ? {
+          ageMs: Math.max(0, Math.round(t - (this.inertia.startedAt ?? this.inertia.last ?? t))),
+          sinceTickMs: Math.max(0, Math.round(t - (this.inertia.last ?? t))),
+        }
+      : null;
+    return {
+      state: this.state,
+      cand,
+      touching,
+      suppressedSize: this.suppressed.size,
+      multiBlock: !!this.multiBlock,
+      cooldownRemainMs,
+      inertia,
+      recoveryCount: this.recoveryCount,
+      lastRecoveryReason: this.lastRecoveryReason || "",
+      claimHistory: this.claimHistory.slice(),
+    };
+  }
+
+  formatStateDiagLine(t = this.now()) {
+    const s = this.getDiagSnapshot(t);
+    const candStr = s.cand
+      ? `id=${s.cand.id}(age=${s.cand.ageMs}ms,scr=${s.cand.scrolling ? 1 : 0},lost=${s.cand.captureLost ? 1 : 0},mv=${s.cand.sinceMoveMs}ms,inT=${s.cand.inTouching ? 1 : 0})`
+      : "なし";
+    const touchStr =
+      s.touching.length > 0
+        ? s.touching.map((x) => `${x.id}:${x.type}(${x.ageMs}ms)`).join(",")
+        : "0";
+    const inertiaStr = s.inertia
+      ? ` inertia=${s.inertia.ageMs}ms(tick=${s.inertia.sinceTickMs}ms)`
+      : "";
+    return `state=${s.state} cand=${candStr} touching=[${touchStr}] suppressed=${s.suppressedSize} multiBlock=${s.multiBlock ? 1 : 0} cd=${s.cooldownRemainMs}ms${inertiaStr}`;
+  }
+
   releaseCapture(c) {
     // setPointerCapture は scrolling 確定時のみ行う（c.captured）。未捕捉なら解放しない。
     if (!c || !c.captured) return;
@@ -2296,13 +2425,17 @@ class FingerScrollController {
   }
 
   // ---- window レベルのポインタ追跡 ----
-  pruneStale(t) {
+  pruneStale(t = this.now()) {
     for (const [id, rec] of this.touching) {
       if (t - rec.seen > FINGER_SCROLL.STALE_POINTER_MS) {
         this.touching.delete(id);
         this.penIds.delete(id);
         this.suppressed.delete(id);
       }
+    }
+    if (this.cand && !this.touching.has(this.cand.id)) {
+      this.cancelCandidate({ rewind: false, reason: "stale", t });
+      this.recordRecovery("prune_cand", t);
     }
     if (this.touching.size === 0) {
       this.multiBlock = false;
@@ -2327,6 +2460,37 @@ class FingerScrollController {
     this.pruneStale(t);
     const id = e.pointerId;
     const penLike = isStylusLikePointer(e);
+    // v0.9.5: touch かつ isPrimary のとき、残留した他 touch 系エントリ・別 id cand を掃除（pen は保持）
+    if (e.pointerType === "touch" && !penLike && e.isPrimary === true) {
+      let cleaned = false;
+      for (const [k, rec] of Array.from(this.touching.entries())) {
+        if (k === id) continue;
+        if (!this.penIds.has(k) && rec.type === "touch") {
+          this.touching.delete(k);
+          this.suppressed.delete(k);
+          cleaned = true;
+        }
+      }
+      for (const k of Array.from(this.suppressed)) {
+        if (k === id || this.penIds.has(k)) continue;
+        const rec = this.touching.get(k);
+        if (!rec || rec.type === "touch") {
+          this.suppressed.delete(k);
+          cleaned = true;
+        }
+      }
+      if (this.cand && this.cand.id !== id) {
+        this.cancelCandidate({ rewind: false, reason: "stale", t });
+        cleaned = true;
+      }
+      if (this.multiBlock && this.penIds.size === 0) {
+        this.multiBlock = false;
+        cleaned = true;
+      }
+      if (cleaned) {
+        this.recordRecovery("primary_cleanup", t);
+      }
+    }
     this.touching.set(id, { type: e.pointerType, seen: t });
     if (penLike) this.penIds.add(id);
     // ペン的ポインタ: 条件を満たす場合のみ巻き戻し、触れている全ポインタを抑制対象に登録
@@ -2422,7 +2586,7 @@ class FingerScrollController {
   // true を返した場合、面のハンドラは描画処理に進まず return すること。
   claim(e, canvas, surface, { strokeActive = false } = {}) {
     const reject = (reason) => {
-      this.lastClaimDiag = reason;
+      this.recordClaimDiag(reason);
       return false;
     };
     const diagMeta = (ev) => {
@@ -2479,9 +2643,11 @@ class FingerScrollController {
       return `${label} ${el.scrollHeight}/${el.clientHeight} ov=${overflowY}`;
     };
     if (!scroller) {
-      this.lastClaimDiag = this.lastExplicitScroller
-        ? `スクローラ未解決（明示=${describeScroller(this.lastExplicitScroller)}）${diagMeta(e)}`
-        : `スクローラ未解決${diagMeta(e)}`;
+      this.recordClaimDiag(
+        this.lastExplicitScroller
+          ? `スクローラ未解決（明示=${describeScroller(this.lastExplicitScroller)}）${diagMeta(e)}`
+          : `スクローラ未解決${diagMeta(e)}`
+      );
       return true; // スクロールしない（指では描かない）
     }
     this.cand = {
@@ -2496,6 +2662,7 @@ class FingerScrollController {
       vTop: scroller.scrollTop,
       vLeft: scroller.scrollLeft,
       samples: [{ t, x: e.clientX, y: e.clientY }],
+      createdAt: t,
       lastMoveT: t,
       scrolling: false,
       scrollStartAt: 0,
@@ -2507,7 +2674,7 @@ class FingerScrollController {
       maxLeft: 0,
       scrollRafId: null,
     };
-    this.lastClaimDiag = `候補登録 scroller=${describeScroller(scroller)}${diagMeta(e)}`;
+    this.recordClaimDiag(`候補登録 scroller=${describeScroller(scroller)}${diagMeta(e)}`);
     return true;
   }
 
@@ -2609,6 +2776,7 @@ class FingerScrollController {
       left: c.vLeft,
       vx,
       vy,
+      startedAt: t,
       last: t,
       rafId: null,
     };
@@ -5363,6 +5531,12 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this._pendingZoomTransforms = new Map(); // v0.9.2: PDFズーム中の一時CSS transform rAF集約
     this._zoomTransformRafId = null;
     this.lastDockDragDiag = null; // v0.9.1: 直近のドックドラッグ結果診断
+    this._dockPositionSuppressClickUntil = null; // v0.9.5: ドラッグ後の click 抑止期限 (ms)
+    this._dockPosTapToggledAt = null; // v0.9.5: pointerup タップでトグルした時刻 (ms)
+    this._dockPosEventLog = []; // v0.9.5: 位置ボタンのイベント小ログ
+    this._outsideClosers = null; // v0.9.5: ポップアップ外タップ閉じ登録リスト
+    this._onDocumentOutsidePointerDown = null;
+    this._docOutsidePointerDownFallback = false;
     this.lastUiAction = null; // v0.7.5 T2: 最後に操作したドックUI要素
     this.directPenTool = "pen"; // "pen" | "eraser" | "lasso" | "shape" | "text" | "laser"
     this.directPenStyle = "ballpen"; // "ballpen" | "fountain" | "highlighter" | "dashed" | "tape"
@@ -5401,6 +5575,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this._lastPdfScrollAt = null; // v0.9.4: 最終 scroll 時刻 (ms)
     this._pdfScrollDiagActive = null; // v0.9.4: 進行中スクロールの同期統計
     this.lastPdfScrollDiag = null; // v0.9.4: 直前スクロールの同期統計
+    this._pdfScrollSettleRearmCount = 0; // v0.9.5: settle 再武装回数
+    this._pdfScrollNonIdleSince = null; // v0.9.5: settle ウォッチドッグ用の非idle開始時刻
     this._activePdfOverlayPath = null;
     this._pdfRecentActive = null;
     this.mdResizeObserver = null;
@@ -5483,6 +5659,21 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       document.addEventListener("pointerdown", this._onDocumentPdfPointerDown, { capture: true });
       this._docPdfPointerDownFallback = true;
     }
+    // v0.9.5: ポップアップ外タップ閉じ＋残留ドックドラッグ掃除（capture・passive）
+    this.ensureOutsideClosers();
+    this._onDocumentOutsidePointerDown = (e) => this.handleDocumentOutsidePointerDown(e);
+    if (typeof this.registerDomEvent === "function") {
+      this.registerDomEvent(document, "pointerdown", this._onDocumentOutsidePointerDown, {
+        capture: true,
+        passive: true,
+      });
+    } else if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("pointerdown", this._onDocumentOutsidePointerDown, {
+        capture: true,
+        passive: true,
+      });
+      this._docOutsidePointerDownFallback = true;
+    }
 
     window.setTimeout(() => this.onWorkspaceChanged(), 400);
   }
@@ -5501,6 +5692,19 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
     this._docPdfPointerDownFallback = false;
     this._onDocumentPdfPointerDown = null;
+    if (
+      this._docOutsidePointerDownFallback &&
+      this._onDocumentOutsidePointerDown &&
+      typeof document !== "undefined" &&
+      typeof document.removeEventListener === "function"
+    ) {
+      document.removeEventListener("pointerdown", this._onDocumentOutsidePointerDown, {
+        capture: true,
+      });
+    }
+    this._docOutsidePointerDownFallback = false;
+    this._onDocumentOutsidePointerDown = null;
+    this._pdfScrollNonIdleSince = null;
     if (this._zoomTransformRafId !== null) {
       cancelAnimationFrame(this._zoomTransformRafId);
       this._zoomTransformRafId = null;
@@ -5736,6 +5940,138 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       : "";
     const insetSuffix = Number.isFinite(d.inset) ? ` inset=${Math.round(d.inset)}px` : "";
     return `ドックドラッグ: 開始=${d.started ? "有" : "無"} 終了=${d.endType} 移動=${d.dist}px (dx=${d.dx}, dy=${d.dy})${lostSuffix}${insetSuffix}`;
+  }
+
+  // ---- v0.9.5: 位置ボタン小ログ / ポップアップ外タップ閉じ ----
+  get _suppressDockPositionClick() {
+    return (
+      Number.isFinite(this._dockPositionSuppressClickUntil) &&
+      this.getPdfNow() <= this._dockPositionSuppressClickUntil
+    );
+  }
+
+  set _suppressDockPositionClick(val) {
+    this._dockPositionSuppressClickUntil = val
+      ? this.getPdfNow() + DOCK_POS_DRAG_CLICK_SUPPRESS_MS
+      : null;
+  }
+
+  recordDockPosEvent(kind, extra = {}) {
+    if (!Array.isArray(this._dockPosEventLog)) this._dockPosEventLog = [];
+    const pop = this.penSubBarEl;
+    const isOpenClass = Boolean(
+      pop?.classList?.contains?.("is-open") || pop?._cls?.has?.("is-open")
+    );
+    let popRect = null;
+    if (pop && typeof pop.getBoundingClientRect === "function") {
+      try {
+        const r = pop.getBoundingClientRect();
+        if (r && Number.isFinite(r.left) && Number.isFinite(r.top)) {
+          popRect = {
+            x: Math.round(r.left),
+            y: Math.round(r.top),
+            w: Math.round(r.width || 0),
+            h: Math.round(r.height || 0),
+          };
+        }
+      } catch (_) {}
+    }
+    this._dockPosEventLog.push({
+      at: Date.now(),
+      kind,
+      isOpenClass,
+      popRect,
+      ...extra,
+    });
+    if (this._dockPosEventLog.length > DOCK_POS_EVENT_LOG_MAX) {
+      this._dockPosEventLog.shift();
+    }
+  }
+
+  formatDockPosLogDiagLine() {
+    const list = Array.isArray(this._dockPosEventLog) ? this._dockPosEventLog : [];
+    if (list.length === 0) return "位置ボタン: (未記録)";
+    const recent = list.slice(-4).map((e) => {
+      if (e.kind === "down") {
+        return `down(${e.pointerType || "?"})`;
+      }
+      if (e.kind === "click_suppressed") {
+        return `click抑止(${e.reason || "?"})`;
+      }
+      if (e.kind === "click") {
+        return `click(${e.before ?? "null"}->${e.after ?? "null"},cls=${e.isOpenClass ? 1 : 0})`;
+      }
+      if (e.kind === "stale_drag_cancel") {
+        return `残留解除(s=${e.started ? 1 : 0})`;
+      }
+      const popPart =
+        e.before !== undefined || e.after !== undefined
+          ? `,pop=${e.before ?? "null"}->${e.after ?? "null"}`
+          : "";
+      return `${e.kind}(s=${e.started ? 1 : 0},d=${e.dist ?? 0}${popPart})`;
+    });
+    const last = list[list.length - 1];
+    const rectStr = last?.popRect
+      ? ` rect=${last.popRect.x},${last.popRect.y} ${last.popRect.w}x${last.popRect.h}`
+      : "";
+    return `位置ボタン: ${recent.join(" -> ")}${rectStr}`;
+  }
+
+  getDockPopoverOwnerEl(popoverId = this.openPopover) {
+    if (!popoverId) return null;
+    if (popoverId === "dockpos") return this.dockPosBtn || null;
+    const toolKey = popoverId === "highlighter" ? "highlight" : popoverId;
+    return this.dockToolButtons?.get?.(toolKey) || null;
+  }
+
+  ensureOutsideClosers() {
+    if (!Array.isArray(this._outsideClosers)) {
+      this._outsideClosers = [
+        {
+          id: "dock-popover",
+          isOpen: () => this.openPopover !== null,
+          insideEls: () => (this.penSubBarEl ? [this.penSubBarEl] : []),
+          ownerEl: () => this.getDockPopoverOwnerEl(),
+          close: () => this.closeDockPopover(),
+        },
+      ];
+    }
+    return this._outsideClosers;
+  }
+
+  handleDocumentOutsidePointerDown(e) {
+    const hasDrag = !!this._dockPositionDrag;
+    const closers = this.ensureOutsideClosers();
+    const anyOpen = closers.some((entry) =>
+      typeof entry.isOpen === "function" ? !!entry.isOpen() : !!entry.isOpen
+    );
+    if (!hasDrag && !anyOpen) return;
+    const path = getPointerEventPath(e);
+    if (hasDrag) {
+      const drag = this._dockPositionDrag;
+      const isPrimary = e?.isPrimary !== false;
+      const diffId = e?.pointerId === undefined || e.pointerId !== drag.pointerId;
+      const onPosBtn = !!(this.dockPosBtn && path.includes(this.dockPosBtn));
+      if (isPrimary && diffId && !onPosBtn) {
+        this.recordDockPosEvent("stale_drag_cancel", {
+          oldPointerId: drag.pointerId,
+          newPointerId: e?.pointerId ?? null,
+          started: !!drag.started,
+        });
+        this.cancelDockPositionDrag();
+      }
+    }
+    if (!anyOpen) return;
+    for (const entry of closers) {
+      const isOpen = typeof entry.isOpen === "function" ? !!entry.isOpen() : !!entry.isOpen;
+      if (!isOpen) continue;
+      const insideEls =
+        typeof entry.insideEls === "function" ? entry.insideEls() : entry.insideEls;
+      const ownerEl = typeof entry.ownerEl === "function" ? entry.ownerEl() : entry.ownerEl;
+      if (shouldCloseOnPointerDown({ isOpen, path, insideEls, ownerEl })) {
+        entry.close?.();
+      }
+    }
   }
 
   diagnoseCenterElementFromPoint(kind, activeLeaf, canvases) {
@@ -6013,11 +6349,18 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     summary.scrollMode = this.inkMode === "scroll";
     summary.inkMode = this.inkMode;
     summary.fingerScrollState = this.fingerScroll ? this.fingerScroll.state : null;
+    summary.fingerScrollDiag = this.fingerScroll?.getDiagSnapshot?.() || null;
+    summary.fingerScrollRecoveryCount = this.fingerScroll?.recoveryCount || 0;
+    summary.fingerScrollLastRecoveryReason = this.fingerScroll?.lastRecoveryReason || "";
+    summary.pdfScrollSettleRearmCount = this._pdfScrollSettleRearmCount || 0;
     summary.lastClaimDiag = this.fingerScroll ? this.fingerScroll.lastClaimDiag : "";
     summary.lastHandlerDiag = this.lastHandlerDiag;
     summary.lastPdfCaptureDiag = this.lastPdfCaptureDiag || "";
     summary.lastInkDiag = this.lastInkDiag;
     summary.lastDockDragDiag = this.lastDockDragDiag;
+    summary.dockPosEventLog = Array.isArray(this._dockPosEventLog)
+      ? this._dockPosEventLog.slice()
+      : [];
     summary.lastUiAction = this.lastUiAction;
     summary.elementFromPointDiag = centerHitDiag;
     console.log("[pdf-sketch-gemini] 描画診断:", summary);
@@ -6032,7 +6375,12 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     } catch (_) {}
     const inkLine = this.formatInkDiagLine();
     const dockDragLine = this.formatDockDragDiagLine();
+    const dockPosLogLine = this.formatDockPosLogDiagLine();
     const scrollSyncLine = this.formatPdfScrollSyncDiagLine();
+    const fsStateLine =
+      this.fingerScroll?.formatStateDiagLine?.() ||
+      `state=${this.fingerScroll ? this.fingerScroll.state : "なし"}`;
+    const fsRecoveryLine = `自己回復: ${this.fingerScroll?.recoveryCount || 0}回(${this.fingerScroll?.lastRecoveryReason || "なし"}) | settle再武装: ${this._pdfScrollSettleRearmCount || 0}回`;
     const centerIdx =
       centerHitDiag.isActiveCanvas && centerHitDiag.hitEl
         ? canvases.indexOf(centerHitDiag.hitEl)
@@ -6054,7 +6402,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       ? `pointer-events:${primary.computedPointerEvents} / touch-action:${primary.computedTouchAction} / bound:${primary.inkBound}`
       : "active canvas なし";
     new Notice(
-      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: 要素${canvases.length}枚/フル${activeFullCount}枚+仮${activePlaceholderCount}枚 (${firstMsg})\ncanvas: ${canvasLine}\n${scrollSyncLine}\n${centerHitDiag.line}\n${detailCopyStatus}\nモード: ${(INK_MODE_LABEL[this.inkMode] || this.inkMode)}\n指スクロール: ${this.fingerScroll?.lastClaimDiag || "(未記録)"}\nスクロール結果: ${this.fingerScroll?.lastScrollSessionDiag || "(未記録)"}\n直近タッチ: ${this.fingerScroll?.lastPointerDownDiag || "(未記録)"}\nPDF委譲: ${this.lastPdfCaptureDiag || "(未到達)"}\nハンドラ: ${this.lastHandlerDiag || "(未到達)"}\n${dockDragLine}\n${inkLine}`,
+      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: 要素${canvases.length}枚/フル${activeFullCount}枚+仮${activePlaceholderCount}枚 (${firstMsg})\ncanvas: ${canvasLine}\n${scrollSyncLine}\n${centerHitDiag.line}\n${detailCopyStatus}\nモード: ${(INK_MODE_LABEL[this.inkMode] || this.inkMode)}\nコントローラ: ${fsStateLine}\n${fsRecoveryLine}\n指スクロール: ${this.fingerScroll?.lastClaimDiag || "(未記録)"}\nスクロール結果: ${this.fingerScroll?.lastScrollSessionDiag || "(未記録)"}\n直近タッチ: ${this.fingerScroll?.lastPointerDownDiag || "(未記録)"}\nPDF委譲: ${this.lastPdfCaptureDiag || "(未到達)"}\nハンドラ: ${this.lastHandlerDiag || "(未到達)"}\n${dockDragLine}\n${dockPosLogLine}\n${inkLine}`,
       15000
     );
   }
@@ -6548,8 +6896,17 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       ? this.dockMainEl.getBoundingClientRect()
       : { left: 0, top: 0, width: 0, height: 0 };
     const initialPos = this.getDockPosition();
+    const dragThresholdPx =
+      event.pointerType === "touch" ? DOCK_DRAG_THRESHOLD_TOUCH_PX : DOCK_DRAG_THRESHOLD_PX;
+    this.recordDockPosEvent("down", {
+      pointerId: event.pointerId ?? null,
+      pointerType: event.pointerType || "",
+      before: this.openPopover,
+    });
     const drag = {
       pointerId: event.pointerId,
+      pointerType: event.pointerType || "",
+      thresholdPx: dragThresholdPx,
       pos: initialPos,
       snapEdge: initialPos,
       snapInset: DOCK_DEFAULT_INSETS[initialPos],
@@ -6658,7 +7015,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       drag.lastMoveY = clientY;
       const dx = clientX - drag.startX;
       const dy = clientY - drag.startY;
-      if (!drag.started && Math.hypot(dx, dy) <= DOCK_DRAG_THRESHOLD_PX) return;
+      if (!drag.started && Math.hypot(dx, dy) <= drag.thresholdPx) return;
       if (!drag.started) {
         drag.started = true;
         if (this.openPopover !== null) this.closeDockPopover();
@@ -6737,7 +7094,34 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         edge: null,
         inset: null,
       };
-      if (!started) return;
+      if (!started) {
+        const isPointInsidePosBtn = (x, y) => {
+          const btn = this.dockPosBtn;
+          if (!btn || typeof btn.getBoundingClientRect !== "function") return false;
+          if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+          const r = btn.getBoundingClientRect();
+          if (!r || !(r.width > 0 && r.height > 0)) return false;
+          const right = Number.isFinite(r.right) ? r.right : r.left + r.width;
+          const bottom = Number.isFinite(r.bottom) ? r.bottom : r.top + r.height;
+          return x >= r.left && x <= right && y >= r.top && y <= bottom;
+        };
+        const inside = endType === "pointerup" && isPointInsidePosBtn(finalX, finalY);
+        const before = this.openPopover;
+        if (inside) {
+          this.openPopover = this.openPopover === "dockpos" ? null : "dockpos";
+          this.renderDockPopover();
+          this._dockPosTapToggledAt = this.getPdfNow();
+        }
+        this.recordDockPosEvent(endType === "pointerup" ? "up" : endType, {
+          started: false,
+          dist: this.lastDockDragDiag.dist,
+          inside,
+          toggled: inside,
+          before,
+          after: this.openPopover,
+        });
+        return;
+      }
       const { vw, vh } = getViewport();
       const resolved = resolveSnapForPointer(finished, finalX, finalY, vw, vh);
       const targetEdge = resolved.snapEdge;
@@ -6753,14 +7137,18 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       this.settings.dockOffsets[targetEdge] = { along, inset };
       this.applyDockPosition();
       this.scheduleDockPositionReapply();
-      this._suppressDockPositionClick = true;
       if (this._dockPositionClickResetTimer) {
         window.clearTimeout(this._dockPositionClickResetTimer);
-      }
-      this._dockPositionClickResetTimer = window.setTimeout(() => {
-        this._suppressDockPositionClick = false;
         this._dockPositionClickResetTimer = null;
-      }, 0);
+      }
+      this._dockPositionSuppressClickUntil = this.getPdfNow() + DOCK_POS_DRAG_CLICK_SUPPRESS_MS;
+      this.recordDockPosEvent(endType === "pointerup" ? "up" : endType, {
+        started: true,
+        dist: this.lastDockDragDiag.dist,
+        edge: targetEdge,
+        before: this.openPopover,
+        after: this.openPopover,
+      });
       this.saveSettings();
     };
     drag.end = (endEvent) => finishDrag(endEvent, false, { endType: "pointerup" });
@@ -6827,16 +7215,37 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   }
 
   handleDockPositionButtonClick() {
-    if (this._suppressDockPositionClick) {
-      this._suppressDockPositionClick = false;
-      if (this._dockPositionClickResetTimer) {
-        window.clearTimeout(this._dockPositionClickResetTimer);
-        this._dockPositionClickResetTimer = null;
-      }
+    const now = this.getPdfNow();
+    const before = this.openPopover;
+    if (
+      Number.isFinite(this._dockPositionSuppressClickUntil) &&
+      now <= this._dockPositionSuppressClickUntil
+    ) {
+      this.recordDockPosEvent("click_suppressed", {
+        reason: "drag",
+        before,
+        after: this.openPopover,
+      });
+      return;
+    }
+    if (
+      Number.isFinite(this._dockPosTapToggledAt) &&
+      now - this._dockPosTapToggledAt >= 0 &&
+      now - this._dockPosTapToggledAt <= DOCK_POS_TAP_CLICK_IGNORE_MS
+    ) {
+      this.recordDockPosEvent("click_suppressed", {
+        reason: "tap",
+        before,
+        after: this.openPopover,
+      });
       return;
     }
     this.openPopover = this.openPopover === "dockpos" ? null : "dockpos";
     this.renderDockPopover();
+    this.recordDockPosEvent("click", {
+      before,
+      after: this.openPopover,
+    });
   }
 
   cancelDockPositionDrag() {
@@ -8448,15 +8857,39 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
   }
 
+  checkPdfScrollSettleGuard(now = this.getPdfNow()) {
+    const fs = this.fingerScroll;
+    if (!fs || fs.state === "idle") {
+      this._pdfScrollNonIdleSince = null;
+      return false;
+    }
+    if (this._pdfScrollNonIdleSince === null) {
+      this._pdfScrollNonIdleSince = now;
+    }
+    const nonIdleMs = now - this._pdfScrollNonIdleSince;
+    const fsNow = typeof fs.now === "function" ? fs.now() : now;
+    const stalled =
+      typeof fs.isWatchdogStalled === "function" ? fs.isWatchdogStalled(fsNow) : false;
+    if (nonIdleMs > FINGER_SCROLL_WATCHDOG_NON_IDLE_MS && stalled) {
+      if (typeof fs.recover === "function") {
+        fs.recover("watchdog", fsNow);
+      }
+      this._pdfScrollNonIdleSince = null;
+      return false;
+    }
+    this._pdfScrollSettleRearmCount = (this._pdfScrollSettleRearmCount || 0) + 1;
+    this.schedulePdfScrollSettle();
+    return true;
+  }
+
   schedulePdfScrollSettle() {
     this.clearPdfScrollSettleTimer();
     this.pdfScrollSettleTimer = window.setTimeout(() => {
       this.pdfScrollSettleTimer = null;
-      if (this.fingerScroll && this.fingerScroll.state !== "idle") {
-        this.schedulePdfScrollSettle();
+      const now = this.getPdfNow();
+      if (this.checkPdfScrollSettleGuard(now)) {
         return;
       }
-      const now = this.getPdfNow();
       if (
         Number.isFinite(this._lastPdfScrollAt) &&
         now - this._lastPdfScrollAt >= 0 &&
@@ -8474,8 +8907,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   }
 
   runPdfScrollSettleSync() {
-    if (this.fingerScroll && this.fingerScroll.state !== "idle") {
-      this.schedulePdfScrollSettle();
+    if (this.checkPdfScrollSettleGuard(this.getPdfNow())) {
       return;
     }
     this.finishPdfScrollDiagSession();
@@ -8487,6 +8919,11 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   markPdfScrollActivity() {
     const now = this.getPdfNow();
     this._lastPdfScrollAt = now;
+    if (this.fingerScroll && this.fingerScroll.state !== "idle") {
+      if (this._pdfScrollNonIdleSince === null) this._pdfScrollNonIdleSince = now;
+    } else {
+      this._pdfScrollNonIdleSince = null;
+    }
     this.ensureActivePdfScrollDiagSession();
     this.schedulePdfScrollSettle();
   }
@@ -8516,6 +8953,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
     this.observedScrollEl = null;
     this.observedRoot = null;
+    this._pdfScrollNonIdleSince = null;
     this.clearPdfScrollSettleTimer();
     this.clearPdfZoomSettleTimer({ flush });
   }
@@ -9863,6 +10301,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     let predictedPoints = null;
     let activePointerId = null;
     let activePointerType = "";
+    let activePointerActivityAt = 0;
     let erasedSomething = false;
     let eraserCursor = null;
     let lassoPts = null;
@@ -10285,6 +10724,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
             resizeSnapshot = null;
             activePointerId = null;
             activePointerType = "";
+            activePointerActivityAt = 0;
             activeCanvas._isDrawing = false;
             sampler.reset();
             if (wasTouchDrag) {
@@ -10347,6 +10787,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
             predictedPoints = null;
             activePointerId = null;
             activePointerType = "";
+            activePointerActivityAt = 0;
             activeCanvas._isDrawing = false;
             sampler.reset();
             if (hadUndo) {
@@ -10391,8 +10832,41 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         return;
       }
       if (activePointerId !== null) {
-        this.lastHandlerDiag = this.formatHandlerDiag("pdf", "早期終了:描画中ポインタあり", e);
-        return;
+        const now = this.getPdfNow();
+        if (
+          activePointerActivityAt > 0 &&
+          now - activePointerActivityAt >= PDF_ACTIVE_POINTER_STALE_MS
+        ) {
+          activePointerId = null;
+          activePointerType = "";
+          activePointerActivityAt = 0;
+          activeCanvas._isDrawing = false;
+          if (!activeCanvas._multiTouchActive) {
+            activeCanvas._touchActionUnrolled = false;
+          }
+          cancelActiveRaf();
+          sampler.reset();
+          straightener.end();
+          activeStroke = null;
+          predictedPoints = null;
+          eraserCursor = null;
+          erasedSomething = false;
+          lassoPts = null;
+          shapeOrigin = null;
+          shapePreview = null;
+          laserPts = null;
+          textTapStart = null;
+          dragMode = null;
+          dragLastPt = null;
+          resizeStartBounds = null;
+          resizeSnapshot = null;
+          strokeRedoSnapshot = null;
+          flushActiveLayer();
+          this.fingerScroll?.recordRecovery?.("stale_active_pointer", now);
+        } else {
+          this.lastHandlerDiag = this.formatHandlerDiag("pdf", "早期終了:描画中ポインタあり", e);
+          return;
+        }
       }
 
       const info = getPageInfo();
@@ -10437,6 +10911,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           );
           activePointerId = e.pointerId;
           activePointerType = e.pointerType || "";
+          activePointerActivityAt = this.getPdfNow();
           activeCanvas._isDrawing = true;
           this.activatePdfActiveCanvas(activeCanvas);
           if (activePointerType === "touch") {
@@ -10531,6 +11006,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
       activePointerId = e.pointerId;
       activePointerType = e.pointerType || "";
+      activePointerActivityAt = this.getPdfNow();
       activeCanvas._isDrawing = true;
       if (activePointerType === "touch") {
         activeCanvas._touchActionUnrolled = true;
@@ -10612,6 +11088,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     activeCanvas.addEventListener("pointermove", (e) => {
       if (!this.directWriteMode || activePointerId !== e.pointerId) return;
+      activePointerActivityAt = this.getPdfNow();
       e.preventDefault();
       e.stopPropagation();
 
@@ -10806,6 +11283,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       if (activePointerId !== e.pointerId) return;
       activePointerId = null;
       activePointerType = "";
+      activePointerActivityAt = 0;
       activeCanvas._isDrawing = false;
       if (!activeCanvas._multiTouchActive) {
         activeCanvas._touchActionUnrolled = false;
@@ -14842,6 +15320,14 @@ module.exports.PDF_ACTIVE_PLACEHOLDER_SIZE = PDF_ACTIVE_PLACEHOLDER_SIZE;
 module.exports.isPdfScrollBusy = isPdfScrollBusy;
 module.exports.pickCurrentPdfPage = pickCurrentPdfPage;
 module.exports.splitPdfRenderBudget = splitPdfRenderBudget;
+module.exports.shouldCloseOnPointerDown = shouldCloseOnPointerDown;
+module.exports.DOCK_DRAG_THRESHOLD_PX = DOCK_DRAG_THRESHOLD_PX;
+module.exports.DOCK_DRAG_THRESHOLD_TOUCH_PX = DOCK_DRAG_THRESHOLD_TOUCH_PX;
+module.exports.DOCK_POS_TAP_CLICK_IGNORE_MS = DOCK_POS_TAP_CLICK_IGNORE_MS;
+module.exports.DOCK_POS_DRAG_CLICK_SUPPRESS_MS = DOCK_POS_DRAG_CLICK_SUPPRESS_MS;
+module.exports.FINGER_SCROLL_WATCHDOG_NON_IDLE_MS = FINGER_SCROLL_WATCHDOG_NON_IDLE_MS;
+module.exports.FINGER_SCROLL_WATCHDOG_INERTIA_STALL_MS = FINGER_SCROLL_WATCHDOG_INERTIA_STALL_MS;
+module.exports.PDF_ACTIVE_POINTER_STALE_MS = PDF_ACTIVE_POINTER_STALE_MS;
 
 // ===========================================================================
 // Vault 内テンプレート選択モーダル（PDF・画像）
