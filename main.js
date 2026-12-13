@@ -82,7 +82,12 @@ const DOCK_POSITION_LABELS = {
   left: "左",
   top: "上",
 };
-const DOCK_SNAP_HYSTERESIS_PX = 24;
+const DOCK_SNAP_HYSTERESIS_PX = 60;
+const DOCK_SNAP_START_KEEP_PX = 80;
+const DOCK_SNAP_CROSS_GATE_MAX_PX = 120;
+const DOCK_SNAP_CROSS_GATE_RATIO = 0.3;
+const DOCK_SNAP_CROSS_GATE_RELAX_PX = 24;
+const DOCK_SNAP_CROSS_POINTER_ZONE_PX = 48;
 const DOCK_DRAG_THRESHOLD_PX = 6;
 
 function resolveNearestDockEdge(
@@ -106,12 +111,14 @@ function resolveNearestDockEdge(
   ) {
     return fallback;
   }
+  const cx = Math.min(vw, Math.max(0, x));
+  const cy = Math.min(vh, Math.max(0, y));
   const margin = Number.isFinite(hysteresis) && hysteresis > 0 ? hysteresis : 0;
   const dists = {
-    top: y,
-    bottom: vh - y,
-    left: x,
-    right: vw - x,
+    top: cy,
+    bottom: vh - cy,
+    left: cx,
+    right: vw - cx,
   };
   let bestEdge = DOCK_POSITIONS[0];
   let bestDist = dists[bestEdge];
@@ -126,6 +133,118 @@ function resolveNearestDockEdge(
     return currentEdge;
   }
   return bestEdge;
+}
+
+function resolveDockDragSnap(
+  x,
+  y,
+  viewportWidth,
+  viewportHeight,
+  startEdge,
+  currentEdge = startEdge,
+  startEdgeProtected = true,
+  hysteresis = DOCK_SNAP_HYSTERESIS_PX,
+  startKeep = DOCK_SNAP_START_KEEP_PX,
+  options = null
+) {
+  const validStart = DOCK_POSITIONS.includes(startEdge) ? startEdge : null;
+  const fallback = DOCK_POSITIONS.includes(currentEdge)
+    ? currentEdge
+    : validStart || "top";
+  const vw = Number(viewportWidth);
+  const vh = Number(viewportHeight);
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(vw) ||
+    !Number.isFinite(vh) ||
+    vw <= 0 ||
+    vh <= 0
+  ) {
+    return { snapEdge: fallback, startEdgeProtected: Boolean(startEdgeProtected) };
+  }
+  const cx = Math.min(vw, Math.max(0, x));
+  const cy = Math.min(vh, Math.max(0, y));
+  const margin = Number.isFinite(hysteresis) && hysteresis > 0 ? hysteresis : 0;
+  if (!validStart) {
+    const nextEdge = resolveNearestDockEdge(cx, cy, vw, vh, fallback, margin);
+    return { snapEdge: nextEdge, startEdgeProtected: false };
+  }
+  const opts = options && typeof options === "object" ? options : null;
+  const isHorizontalStart = validStart === "top" || validStart === "bottom";
+  const parallelEdges = isHorizontalStart ? ["bottom", "top"] : ["right", "left"];
+  const crossEdges = isHorizontalStart ? ["right", "left"] : ["bottom", "top"];
+  const shortDistA = isHorizontalStart ? cy : cx;
+  const shortDistB = isHorizontalStart ? vh - cy : vw - cx;
+  const parallelDist = Math.min(shortDistA, shortDistB);
+  const baseGate = Math.min(
+    DOCK_SNAP_CROSS_GATE_MAX_PX,
+    Math.min(vw, vh) * DOCK_SNAP_CROSS_GATE_RATIO
+  );
+  const gateThreshold = crossEdges.includes(fallback)
+    ? Math.max(0, baseGate - DOCK_SNAP_CROSS_GATE_RELAX_PX)
+    : baseGate;
+  const crossAllowed = parallelDist >= gateThreshold;
+
+  let nextEdge;
+  if (crossAllowed) {
+    let evalX = cx;
+    let evalY = cy;
+    if (isHorizontalStart) {
+      const pointerX = opts && Number.isFinite(opts.pointerX) ? opts.pointerX : NaN;
+      const rawX = opts && Number.isFinite(opts.rawCenterX) ? opts.rawCenterX : cx;
+      const usePointer =
+        Number.isFinite(pointerX) &&
+        (pointerX <= DOCK_SNAP_CROSS_POINTER_ZONE_PX ||
+          vw - pointerX <= DOCK_SNAP_CROSS_POINTER_ZONE_PX);
+      evalX = Math.min(vw, Math.max(0, usePointer ? pointerX : rawX));
+    } else {
+      const pointerY = opts && Number.isFinite(opts.pointerY) ? opts.pointerY : NaN;
+      const rawY = opts && Number.isFinite(opts.rawCenterY) ? opts.rawCenterY : cy;
+      const usePointer =
+        Number.isFinite(pointerY) &&
+        (pointerY <= DOCK_SNAP_CROSS_POINTER_ZONE_PX ||
+          vh - pointerY <= DOCK_SNAP_CROSS_POINTER_ZONE_PX);
+      evalY = Math.min(vh, Math.max(0, usePointer ? pointerY : rawY));
+    }
+    nextEdge = resolveNearestDockEdge(evalX, evalY, vw, vh, fallback, margin);
+  } else {
+    const parallelDists = isHorizontalStart
+      ? { top: cy, bottom: vh - cy }
+      : { left: cx, right: vw - cx };
+    const edgeA = parallelEdges[0];
+    const edgeB = parallelEdges[1];
+    const bestEdge = parallelDists[edgeA] <= parallelDists[edgeB] ? edgeA : edgeB;
+    const bestDist = parallelDists[bestEdge];
+    if (parallelEdges.includes(fallback) && parallelDists[fallback] - bestDist <= margin) {
+      nextEdge = fallback;
+    } else {
+      nextEdge = bestEdge;
+    }
+  }
+
+  if (startEdgeProtected && fallback === validStart) {
+    if (nextEdge === validStart) {
+      return { snapEdge: validStart, startEdgeProtected: true };
+    }
+    const startDist =
+      validStart === "top"
+        ? cy
+        : validStart === "bottom"
+          ? vh - cy
+          : validStart === "left"
+            ? cx
+            : vw - cx;
+    const keepBand =
+      Number.isFinite(startKeep) && startKeep > 0
+        ? Math.min(startKeep, Math.min(vw, vh) * 0.25)
+        : 0;
+    if (startDist <= keepBand) {
+      return { snapEdge: validStart, startEdgeProtected: true };
+    }
+    return { snapEdge: nextEdge, startEdgeProtected: false };
+  }
+  return { snapEdge: nextEdge, startEdgeProtected: false };
 }
 const DOCK_TOOLS = [
   { id: "mode", label: "編集 / 閲覧" },
@@ -5825,6 +5944,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       pointerId: event.pointerId,
       pos: initialPos,
       snapEdge: initialPos,
+      startEdgeProtected: true,
       startX: event.clientX,
       startY: event.clientY,
       lastX: event.clientX,
@@ -5850,28 +5970,61 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       vw: Number(window.innerWidth) || document.documentElement?.clientWidth || 1,
       vh: Number(window.innerHeight) || document.documentElement?.clientHeight || 1,
     });
-    const applyFreePosition = (clientX, clientY) => {
-      const { vw, vh } = getViewport();
-      const dx = clientX - drag.startX;
-      const dy = clientY - drag.startY;
-      const maxLeft = vw - drag.width - 8;
-      const maxTop = vh - drag.height - 8;
+    const resolveClampedPosition = (state, clientX, clientY, vw, vh) => {
+      const dx = clientX - state.startX;
+      const dy = clientY - state.startY;
+      const maxLeft = vw - state.width - 8;
+      const maxTop = vh - state.height - 8;
       const left =
         maxLeft < 8
-          ? Math.max(0, (vw - drag.width) / 2)
-          : Math.min(maxLeft, Math.max(8, drag.startLeft + dx));
+          ? Math.max(0, (vw - state.width) / 2)
+          : Math.min(maxLeft, Math.max(8, state.startLeft + dx));
       const top =
         maxTop < 8
-          ? Math.max(0, (vh - drag.height) / 2)
-          : Math.min(maxTop, Math.max(8, drag.startTop + dy));
+          ? Math.max(0, (vh - state.height) / 2)
+          : Math.min(maxTop, Math.max(8, state.startTop + dy));
+      return {
+        left,
+        top,
+        centerX: left + state.width / 2,
+        centerY: top + state.height / 2,
+      };
+    };
+    const resolveSnapForPointer = (state, clientX, clientY, vw, vh) => {
+      const clamped = resolveClampedPosition(state, clientX, clientY, vw, vh);
+      const rawCenterX = state.startCenterX + (clientX - state.startX);
+      const rawCenterY = state.startCenterY + (clientY - state.startY);
+      const resolved = resolveDockDragSnap(
+        clamped.centerX,
+        clamped.centerY,
+        vw,
+        vh,
+        state.pos,
+        state.snapEdge,
+        state.startEdgeProtected,
+        DOCK_SNAP_HYSTERESIS_PX,
+        DOCK_SNAP_START_KEEP_PX,
+        {
+          rawCenterX,
+          rawCenterY,
+          pointerX: clientX,
+          pointerY: clientY,
+        }
+      );
+      return { ...resolved, ...clamped };
+    };
+    const applyFreePosition = (clientX, clientY) => {
+      const { vw, vh } = getViewport();
+      const resolved = resolveSnapForPointer(drag, clientX, clientY, vw, vh);
       if (this.dockEl?.style) {
-        this.dockEl.style.left = `${left}px`;
-        this.dockEl.style.top = `${top}px`;
+        this.dockEl.style.left = `${resolved.left}px`;
+        this.dockEl.style.top = `${resolved.top}px`;
         this.dockEl.style.right = "auto";
         this.dockEl.style.bottom = "auto";
         this.dockEl.style.transform = "none";
       }
-      drag.snapEdge = resolveNearestDockEdge(clientX, clientY, vw, vh, drag.snapEdge);
+      drag.snapEdge = resolved.snapEdge;
+      drag.startEdgeProtected = resolved.startEdgeProtected;
       this.updateDockSnapPreview(drag.snapEdge);
     };
     drag.move = (moveEvent) => {
@@ -5926,11 +6079,10 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       const finished = this.clearDockPositionDrag();
       if (!finished?.started) return;
       const { vw, vh } = getViewport();
-      const targetEdge = resolveNearestDockEdge(finalX, finalY, vw, vh, finished.snapEdge);
+      const resolved = resolveSnapForPointer(finished, finalX, finalY, vw, vh);
+      const targetEdge = resolved.snapEdge;
       const horizontalEdge = targetEdge === "top" || targetEdge === "bottom";
-      const center = horizontalEdge
-        ? finished.startCenterX + (finalX - finished.startX)
-        : finished.startCenterY + (finalY - finished.startY);
+      const center = horizontalEdge ? resolved.centerX : resolved.centerY;
       const viewportSize = horizontalEdge ? vw : vh;
       const ratio = Math.min(1, Math.max(0, center / viewportSize));
       this.settings.dockPosition = targetEdge;
@@ -13381,6 +13533,12 @@ module.exports.FingerScrollController = FingerScrollController;
 module.exports.FINGER_SCROLL = FINGER_SCROLL;
 module.exports.resolveNearestDockEdge = resolveNearestDockEdge;
 module.exports.DOCK_SNAP_HYSTERESIS_PX = DOCK_SNAP_HYSTERESIS_PX;
+module.exports.DOCK_SNAP_START_KEEP_PX = DOCK_SNAP_START_KEEP_PX;
+module.exports.DOCK_SNAP_CROSS_GATE_MAX_PX = DOCK_SNAP_CROSS_GATE_MAX_PX;
+module.exports.DOCK_SNAP_CROSS_GATE_RATIO = DOCK_SNAP_CROSS_GATE_RATIO;
+module.exports.DOCK_SNAP_CROSS_GATE_RELAX_PX = DOCK_SNAP_CROSS_GATE_RELAX_PX;
+module.exports.DOCK_SNAP_CROSS_POINTER_ZONE_PX = DOCK_SNAP_CROSS_POINTER_ZONE_PX;
+module.exports.resolveDockDragSnap = resolveDockDragSnap;
 
 // ===========================================================================
 // Vault 内テンプレート選択モーダル（PDF・画像）
