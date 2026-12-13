@@ -153,6 +153,10 @@
   touch-action: none;
 }
 
+.pdf-sketch-dock-pos-btn * {
+  touch-action: none;
+}
+
 .pdf-sketch-dock-collapse svg {
   transition: transform 0.15s ease;
 }

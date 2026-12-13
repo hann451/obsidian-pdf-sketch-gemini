@@ -829,7 +829,7 @@ function get2dContext(canvas, desync = false) {
   return std;
 }
 
-// v0.9.0 柱A: PDF 直接書き込み 3 レイヤーの必要ビットマップ実寸判定（純関数）
+// v0.9.0 柱A / v0.9.1 追補: PDF 直接書き込み 3 レイヤーの必要ビットマップ実寸判定（純関数）
 function decidePdfLayerBacking({
   strokes = 0,
   texts = 0,
@@ -837,6 +837,7 @@ function decidePdfLayerBacking({
   isRecent = false,
   isDrawing = false,
   hasSelection = false,
+  inViewportRange = false,
   targetW = 0,
   targetH = 0,
 } = {}) {
@@ -848,7 +849,7 @@ function decidePdfLayerBacking({
   const imageCount = Array.isArray(images) ? images.length : Number(images) || 0;
   const needImg = valid && imageCount > 0;
   const needInk = valid && (strokeCount > 0 || textCount > 0);
-  const needActive = valid && Boolean(isRecent || isDrawing || hasSelection);
+  const needActive = valid && Boolean(isRecent || isDrawing || hasSelection || inViewportRange);
   return {
     img: needImg ? [w, h] : [0, 0],
     ink: needInk ? [w, h] : [0, 0],
@@ -2246,33 +2247,34 @@ class FingerScrollController {
       this.lastClaimDiag = reason;
       return false;
     };
-    const contactSize = (e) => {
-      if (!e) return "";
-      const parts = [];
-      if (typeof e.width === "number") parts.push(`w=${e.width}`);
-      if (typeof e.height === "number") parts.push(`h=${e.height}`);
-      return parts.length ? ` ${parts.join(" ")}` : "";
+    const diagMeta = (ev) => {
+      const parts = [`surface=${surface || "?"}`, `type=${ev?.pointerType || "?"}`];
+      if (ev) {
+        if (typeof ev.width === "number") parts.push(`w=${ev.width}`);
+        if (typeof ev.height === "number") parts.push(`h=${ev.height}`);
+      }
+      return ` ${parts.join(" ")}`;
     };
-    if (!e) return reject("棄却:イベント無し");
-    if (!this.isAuto()) return reject(`棄却:モード/編集OFF${contactSize(e)}`);
-    if (e.pointerType !== "touch") return reject(`棄却:ペン的接触${contactSize(e)}`);
+    if (!e) return reject(`棄却:イベント無し${diagMeta(e)}`);
+    if (!this.isAuto()) return reject(`棄却:モード/編集OFF${diagMeta(e)}`);
+    if (e.pointerType !== "touch") return reject(`棄却:pen${diagMeta(e)}`);
     const hasWidth = typeof e.width === "number" && e.width > 0;
     const hasHeight = typeof e.height === "number" && e.height > 0;
-    if (!hasWidth && !hasHeight) return reject(`棄却:サイズ無し${contactSize(e)}`);
-    if (isStylusLikePointer(e)) return reject(`棄却:ペン的接触${contactSize(e)}`);
+    if (!hasWidth && !hasHeight) return reject(`棄却:サイズ無し${diagMeta(e)}`);
+    if (isStylusLikePointer(e)) return reject(`棄却:ペン的接触${diagMeta(e)}`);
     const w = e.width;
     const h = e.height;
     if (!(typeof w === "number" && w > 0 && typeof h === "number" && h > 0))
-      return reject(`棄却:サイズ無し${contactSize(e)}`);
+      return reject(`棄却:サイズ無し${diagMeta(e)}`);
     if (Math.max(w, h) > FINGER_SCROLL.MAX_DIM_PX || w * h > FINGER_SCROLL.MAX_AREA_PX2)
-      return reject(`棄却:掌ガード${contactSize(e)}`);
-    if (strokeActive) return reject(`棄却:ストローク中${contactSize(e)}`);
+      return reject(`棄却:掌ガード${diagMeta(e)}`);
+    if (strokeActive) return reject(`棄却:ストローク中${diagMeta(e)}`);
     const t = this.now();
     if (this.multiBlock || this.touching.size !== 1 || !this.touching.has(e.pointerId))
-      return reject(`棄却:マルチタッチ${contactSize(e)}`);
-    if (t < this.cooldownUntil) return reject(`棄却:クールダウン${contactSize(e)}`);
-    if (this.suppressed.has(e.pointerId)) return reject(`棄却:抑制対象${contactSize(e)}`);
-    if (this.cand) return reject(`棄却:候補あり${contactSize(e)}`);
+      return reject(`棄却:マルチタッチ${diagMeta(e)}`);
+    if (t < this.cooldownUntil) return reject(`棄却:クールダウン${diagMeta(e)}`);
+    if (this.suppressed.has(e.pointerId)) return reject(`棄却:抑制対象${diagMeta(e)}`);
+    if (this.cand) return reject(`棄却:候補あり${diagMeta(e)}`);
     this.lastExplicitScroller = null;
     const scroller = this.resolveScroller(canvas, surface);
     const describeScroller = (el) => {
@@ -2300,8 +2302,8 @@ class FingerScrollController {
     };
     if (!scroller) {
       this.lastClaimDiag = this.lastExplicitScroller
-        ? `スクローラ未解決（明示=${describeScroller(this.lastExplicitScroller)}）${contactSize(e)}`
-        : `スクローラ未解決${contactSize(e)}`;
+        ? `スクローラ未解決（明示=${describeScroller(this.lastExplicitScroller)}）${diagMeta(e)}`
+        : `スクローラ未解決${diagMeta(e)}`;
       return true; // スクロールしない（指では描かない）
     }
     this.cand = {
@@ -2327,7 +2329,7 @@ class FingerScrollController {
       maxLeft: 0,
       scrollRafId: null,
     };
-    this.lastClaimDiag = `候補登録 scroller=${describeScroller(scroller)}${contactSize(e)}`;
+    this.lastClaimDiag = `候補登録 scroller=${describeScroller(scroller)}${diagMeta(e)}`;
     return true;
   }
 
@@ -3999,11 +4001,11 @@ class GoodNotesNotebookView extends TextFileView {
 
     canvas.addEventListener("pointerdown", (e) => {
       if (!this.plugin.directWriteMode) {
-        this.plugin.lastHandlerDiag = "handnote:早期終了:編集OFF";
+        this.plugin.lastHandlerDiag = this.plugin.formatHandlerDiag("handnote", "早期終了:編集OFF", e);
         return;
       }
       if (activePointerId !== null) {
-        this.plugin.lastHandlerDiag = "handnote:早期終了:描画中ポインタあり";
+        this.plugin.lastHandlerDiag = this.plugin.formatHandlerDiag("handnote", "早期終了:描画中ポインタあり", e);
         return;
       }
 
@@ -4024,7 +4026,7 @@ class GoodNotesNotebookView extends TextFileView {
           hitPt.y * hHit
         );
         if (hit) {
-          this.plugin.lastHandlerDiag = "handnote:選択ボックス操作";
+          this.plugin.lastHandlerDiag = this.plugin.formatHandlerDiag("handnote", "選択ボックス操作", e);
           this.plugin.closeDockPopover();
           e.preventDefault();
           e.stopPropagation();
@@ -4079,7 +4081,7 @@ class GoodNotesNotebookView extends TextFileView {
       }
 
       // v0.7.6: オートモードの指スクロール候補（引き受けたら描画処理へ進まない）
-      this.plugin.lastHandlerDiag = "handnote:claim到達";
+      this.plugin.lastHandlerDiag = this.plugin.formatHandlerDiag("handnote", "claim到達", e);
       if (this.plugin.fingerScroll?.claim(e, canvas, "goodnotes", { strokeActive: activePointerId !== null })) {
         this.plugin.noteInkDiagDown(e, "手書きノート", false, "指スクロール候補（自動モード）");
         return;
@@ -5176,6 +5178,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this.fingerScroll = new FingerScrollController(this); // v0.7.6: 指スクロールの一元コントローラ
     this.lastInkDiag = null; // v0.7.5 T2: 直近1ストロークの診断
     this.lastHandlerDiag = ""; // v0.7.10: 直近 pointerdown ハンドラの到達/早期終了診断
+    this.lastDockDragDiag = null; // v0.9.1: 直近のドックドラッグ結果診断
     this.lastUiAction = null; // v0.7.5 T2: 最後に操作したドックUI要素
     this.directPenTool = "pen"; // "pen" | "eraser" | "lasso" | "shape" | "text" | "laser"
     this.directPenStyle = "ballpen"; // "ballpen" | "fountain" | "highlighter" | "dashed" | "tape"
@@ -5447,6 +5450,11 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     d.savedStyle = stroke?.penStyle || stroke?.tool || "?";
   }
 
+  formatHandlerDiag(surface, stage, e) {
+    const ptrType = e?.pointerType || "?";
+    return `${surface || "?"}:${stage} type=${ptrType}`;
+  }
+
   formatInkDiagLine() {
     const d = this.lastInkDiag;
     if (!d) return "直近ストローク: なし（まだ書き込みなし）";
@@ -5457,12 +5465,173 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           : "保存なし(破棄)"
         : `${d.savedCount}本(${d.savedStyle})`;
     return [
+      `面: ${d.surface || "?"}`,
       `UI: ${d.ui}`,
       `penStyle: ${d.penStyle}(tool:${d.tool})`,
-      `ポインタ: ${d.accepted ? "受理" : "破棄"}/${d.reason}`,
+      `ポインタ: ${d.accepted ? "受理" : "破棄"}(${d.pointerType || "?"})/${d.reason}`,
       `保存後ストローク数: ${saved}`,
       `テープ表示フラグ: ${d.tapeRevealed ? "透かし(true)" : "隠す(false)"}`,
     ].join(" | ");
+  }
+
+  formatDockDragDiagLine() {
+    const d = this.lastDockDragDiag;
+    if (!d) return "ドックドラッグ: (未記録)";
+    return `ドックドラッグ: 開始=${d.started ? "有" : "無"} 終了=${d.endType} 移動=${d.dist}px (dx=${d.dx}, dy=${d.dy})`;
+  }
+
+  diagnoseCenterElementFromPoint(kind, activeLeaf, canvases) {
+    if (typeof document === "undefined" || typeof document.elementFromPoint !== "function") {
+      return {
+        line: "中心要素: (elementFromPoint非対応)",
+        point: null,
+        page: null,
+        hit: null,
+        isActiveCanvas: false,
+      };
+    }
+    let candidates = [];
+    if (kind === "pdf") {
+      const scope = activeLeaf || this.getActivePdfRoot?.() || null;
+      if (scope && typeof scope.querySelectorAll === "function") {
+        candidates = Array.from(scope.querySelectorAll(".page[data-page-number]"));
+      }
+      if (candidates.length === 0) {
+        const root = this.getActivePdfRoot?.() || null;
+        if (root && typeof root.querySelectorAll === "function") {
+          candidates = Array.from(root.querySelectorAll(".page[data-page-number]"));
+        }
+      }
+    } else if (kind === "goodnotes") {
+      if (activeLeaf && typeof activeLeaf.querySelectorAll === "function") {
+        candidates = Array.from(activeLeaf.querySelectorAll(".gnote-page"));
+      }
+    }
+    if (candidates.length === 0 && Array.isArray(canvases)) {
+      candidates = canvases;
+    }
+
+    const winW =
+      typeof window !== "undefined" && Number.isFinite(window.innerWidth) ? window.innerWidth : 0;
+    const winH =
+      typeof window !== "undefined" && Number.isFinite(window.innerHeight) ? window.innerHeight : 0;
+    let vpLeft = 0;
+    let vpTop = 0;
+    let vpRight = winW;
+    let vpBottom = winH;
+    if (activeLeaf && typeof activeLeaf.getBoundingClientRect === "function") {
+      const lr = activeLeaf.getBoundingClientRect();
+      if (lr && lr.width > 0 && lr.height > 0) {
+        vpLeft = winW > 0 ? Math.max(0, lr.left) : lr.left;
+        vpTop = winH > 0 ? Math.max(0, lr.top) : lr.top;
+        vpRight = winW > 0 ? Math.min(winW, lr.right) : lr.right;
+        vpBottom = winH > 0 ? Math.min(winH, lr.bottom) : lr.bottom;
+      }
+    }
+    const hasVp = vpRight > vpLeft && vpBottom > vpTop;
+
+    let bestEl = null;
+    let bestArea = -1;
+    let bestCx = 0;
+    let bestCy = 0;
+    let fallbackEl = null;
+    let fallbackCx = 0;
+    let fallbackCy = 0;
+    for (const el of candidates) {
+      if (!el || typeof el.getBoundingClientRect !== "function") continue;
+      const r = el.getBoundingClientRect();
+      if (!r || !(r.width > 0 && r.height > 0)) continue;
+      const rLeft = Number.isFinite(r.left) ? r.left : 0;
+      const rTop = Number.isFinite(r.top) ? r.top : 0;
+      const rRight = Number.isFinite(r.right) ? r.right : rLeft + r.width;
+      const rBottom = Number.isFinite(r.bottom) ? r.bottom : rTop + r.height;
+      if (!fallbackEl) {
+        fallbackEl = el;
+        fallbackCx = Math.round((rLeft + rRight) / 2);
+        fallbackCy = Math.round((rTop + rBottom) / 2);
+      }
+      if (hasVp) {
+        const ix1 = Math.max(rLeft, vpLeft);
+        const ix2 = Math.min(rRight, vpRight);
+        const iy1 = Math.max(rTop, vpTop);
+        const iy2 = Math.min(rBottom, vpBottom);
+        const area = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
+        if (area > 0 && area > bestArea) {
+          bestArea = area;
+          bestEl = el;
+          bestCx = Math.round((ix1 + ix2) / 2);
+          bestCy = Math.round((iy1 + iy2) / 2);
+        }
+      }
+    }
+
+    const targetEl = bestEl || fallbackEl;
+    if (!targetEl) {
+      return {
+        line: "中心要素: (表示中ページなし)",
+        point: null,
+        page: null,
+        hit: null,
+        isActiveCanvas: false,
+      };
+    }
+    const cx = bestEl ? bestCx : fallbackCx;
+    const cy = bestEl ? bestCy : fallbackCy;
+    const pageAttr =
+      (typeof targetEl.getAttribute === "function" && targetEl.getAttribute("data-page-number")) ||
+      targetEl.dataset?.pageNumber ||
+      (typeof targetEl.closest === "function"
+        ? targetEl.closest(".page")?.getAttribute?.("data-page-number")
+        : null) ||
+      null;
+    let hit = null;
+    try {
+      hit = document.elementFromPoint(cx, cy);
+    } catch (_) {
+      hit = null;
+    }
+    const describeHit = (el) => {
+      if (!el) return "(null)";
+      const tag = typeof el.tagName === "string" && el.tagName ? el.tagName.toLowerCase() : "要素";
+      const id = typeof el.id === "string" && el.id ? `#${el.id}` : "";
+      const rawCls =
+        typeof el.className === "string"
+          ? el.className
+          : typeof el.className?.baseVal === "string"
+            ? el.className.baseVal
+            : "";
+      const cls = rawCls
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((c) => `.${c}`)
+        .join("");
+      const backing =
+        tag === "canvas" && typeof el.width === "number" && typeof el.height === "number"
+          ? `(${el.width}x${el.height})`
+          : "";
+      return `${tag}${id}${cls}${backing}`;
+    };
+    const hitLabel = describeHit(hit);
+    const isActiveCanvas = Boolean(
+      hit &&
+        (hit.classList?.contains?.("pdf-direct-active-canvas") ||
+          hit.classList?.contains?.("gnote-active-canvas") ||
+          hit.classList?.contains?.("md-direct-active-canvas") ||
+          (typeof hit.className === "string" &&
+            /\b(pdf-direct-active-canvas|gnote-active-canvas|md-direct-active-canvas)\b/.test(
+              hit.className
+            )))
+    );
+    const pagePrefix = pageAttr ? `p${pageAttr} ` : "";
+    const line = `中心要素(${pagePrefix}${cx},${cy}): ${hitLabel}`;
+    return {
+      line,
+      point: { x: cx, y: cy },
+      page: pageAttr,
+      hit: hitLabel,
+      isActiveCanvas,
+    };
   }
 
   async diagnosePdfInkDrawing() {
@@ -5542,11 +5711,16 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       activeCanvasBackedCount: activeBackedCount,
       canvases: details,
     };
+    const centerHitDiag = this.diagnoseCenterElementFromPoint(kind, activeLeaf, canvases);
     summary.scrollMode = this.inkMode === "scroll";
     summary.inkMode = this.inkMode;
     summary.fingerScrollState = this.fingerScroll ? this.fingerScroll.state : null;
+    summary.lastClaimDiag = this.fingerScroll ? this.fingerScroll.lastClaimDiag : "";
+    summary.lastHandlerDiag = this.lastHandlerDiag;
     summary.lastInkDiag = this.lastInkDiag;
+    summary.lastDockDragDiag = this.lastDockDragDiag;
     summary.lastUiAction = this.lastUiAction;
+    summary.elementFromPointDiag = centerHitDiag;
     console.log("[pdf-sketch-gemini] 描画診断:", summary);
     console.log("[pdf-sketch-gemini] canvas ページ別内訳:", canvasDetails);
     let detailCopyStatus = "詳細はコンソール";
@@ -5558,12 +5732,13 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       detailCopyStatus = "詳細コピー済み";
     } catch (_) {}
     const inkLine = this.formatInkDiagLine();
+    const dockDragLine = this.formatDockDragDiagLine();
     const first = details[0];
     const firstMsg = first
       ? `pointer-events:${first.computedPointerEvents} / touch-action:${first.computedTouchAction} / bound:${first.inkBound}`
       : "active canvas なし";
     new Notice(
-      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: 要素${canvases.length}枚/確保${activeBackedCount}枚 (${firstMsg})\ncanvas: ${canvasLine}\n${detailCopyStatus}\nモード: ${(INK_MODE_LABEL[this.inkMode] || this.inkMode)}\n指スクロール: ${this.fingerScroll?.lastClaimDiag || "(未記録)"}\nスクロール結果: ${this.fingerScroll?.lastScrollSessionDiag || "(未記録)"}\n直近タッチ: ${this.fingerScroll?.lastPointerDownDiag || "(未記録)"}\nハンドラ: ${this.lastHandlerDiag || "(未到達)"}\n${inkLine}`,
+      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: 要素${canvases.length}枚/確保${activeBackedCount}枚 (${firstMsg})\ncanvas: ${canvasLine}\n${centerHitDiag.line}\n${detailCopyStatus}\nモード: ${(INK_MODE_LABEL[this.inkMode] || this.inkMode)}\n指スクロール: ${this.fingerScroll?.lastClaimDiag || "(未記録)"}\nスクロール結果: ${this.fingerScroll?.lastScrollSessionDiag || "(未記録)"}\n直近タッチ: ${this.fingerScroll?.lastPointerDownDiag || "(未記録)"}\nハンドラ: ${this.lastHandlerDiag || "(未到達)"}\n${dockDragLine}\n${inkLine}`,
       15000
     );
   }
@@ -6031,6 +6206,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       startY: event.clientY,
       lastX: event.clientX,
       lastY: event.clientY,
+      lastMoveX: event.clientX,
+      lastMoveY: event.clientY,
       startLeft: rect.left,
       startTop: rect.top,
       width: rect.width,
@@ -6114,6 +6291,8 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       if (moveEvent.pointerId !== drag.pointerId) return;
       const clientX = Number.isFinite(moveEvent.clientX) ? moveEvent.clientX : drag.lastX;
       const clientY = Number.isFinite(moveEvent.clientY) ? moveEvent.clientY : drag.lastY;
+      drag.lastMoveX = clientX;
+      drag.lastMoveY = clientY;
       const dx = clientX - drag.startX;
       const dy = clientY - drag.startY;
       if (!drag.started && Math.hypot(dx, dy) <= DOCK_DRAG_THRESHOLD_PX) return;
@@ -6121,6 +6300,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         drag.started = true;
         if (this.openPopover !== null) this.closeDockPopover();
         this.dockEl?.toggleClass?.("is-dragging", true);
+        if (this.dockEl?.style && Number.isFinite(drag.width) && drag.width > 0) {
+          this.dockEl.style.width = `${drag.width}px`;
+        }
         try {
           if (drag.captureTarget?.setPointerCapture) {
             drag.captureTarget.setPointerCapture(drag.pointerId);
@@ -6135,11 +6317,15 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       applyFreePosition(clientX, clientY);
     };
     drag.touchMove = (touchEvent) => {
-      if (this._dockPositionDrag !== drag || !drag.started) return;
+      if (this._dockPositionDrag !== drag) return;
       touchEvent.preventDefault?.();
       touchEvent.stopPropagation?.();
     };
-    const finishDrag = (endEvent, isCancel, { ignorePointerId = false } = {}) => {
+    const finishDrag = (
+      endEvent,
+      isCancel,
+      { ignorePointerId = false, endType = "unknown" } = {}
+    ) => {
       if (drag.finished || this._dockPositionDrag !== drag) return;
       if (!ignorePointerId && endEvent?.pointerId !== drag.pointerId) return;
       drag.finished = true;
@@ -6158,8 +6344,33 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
       const finalX = hasCoords && !isZeroCancel ? endEvent.clientX : drag.lastX;
       const finalY = hasCoords && !isZeroCancel ? endEvent.clientY : drag.lastY;
+      const diagX =
+        hasCoords && !isZeroCancel
+          ? endEvent.clientX
+          : drag.started
+            ? drag.lastX
+            : drag.lastMoveX;
+      const diagY =
+        hasCoords && !isZeroCancel
+          ? endEvent.clientY
+          : drag.started
+            ? drag.lastY
+            : drag.lastMoveY;
+      const rawDx =
+        Number.isFinite(diagX) && Number.isFinite(drag.startX) ? diagX - drag.startX : 0;
+      const rawDy =
+        Number.isFinite(diagY) && Number.isFinite(drag.startY) ? diagY - drag.startY : 0;
       const finished = this.clearDockPositionDrag();
-      if (!finished?.started) return;
+      const started = !!finished?.started;
+      this.lastDockDragDiag = {
+        at: Date.now(),
+        started,
+        endType,
+        dx: Math.round(rawDx),
+        dy: Math.round(rawDy),
+        dist: Math.round(Math.hypot(rawDx, rawDy)),
+      };
+      if (!started) return;
       const { vw, vh } = getViewport();
       const resolved = resolveSnapForPointer(finished, finalX, finalY, vw, vh);
       const targetEdge = resolved.snapEdge;
@@ -6182,9 +6393,10 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }, 0);
       this.saveSettings();
     };
-    drag.end = (endEvent) => finishDrag(endEvent, false);
-    drag.cancel = (cancelEvent) => finishDrag(cancelEvent, true);
-    drag.blur = (blurEvent) => finishDrag(blurEvent, true, { ignorePointerId: true });
+    drag.end = (endEvent) => finishDrag(endEvent, false, { endType: "pointerup" });
+    drag.cancel = (cancelEvent) => finishDrag(cancelEvent, true, { endType: "pointercancel" });
+    drag.blur = (blurEvent) =>
+      finishDrag(blurEvent, true, { ignorePointerId: true, endType: "blur" });
     drag.lostCapture = (lostEvent) => {
       if (drag.finished || this._dockPositionDrag !== drag) return;
       if (
@@ -6197,6 +6409,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       drag.captured = false;
       finishDrag(lostEvent, true, {
         ignorePointerId: !lostEvent || lostEvent.pointerId === undefined,
+        endType: "lostpointercapture",
       });
     };
     this._dockPositionDrag = drag;
@@ -6233,8 +6446,24 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       this.dockEl.style.removeProperty("right");
       this.dockEl.style.removeProperty("bottom");
       this.dockEl.style.removeProperty("transform");
+      this.dockEl.style.removeProperty("width");
+    } else if (this.dockEl?.style) {
+      this.dockEl.style.width = "";
     }
     return drag;
+  }
+
+  handleDockPositionButtonClick() {
+    if (this._suppressDockPositionClick) {
+      this._suppressDockPositionClick = false;
+      if (this._dockPositionClickResetTimer) {
+        window.clearTimeout(this._dockPositionClickResetTimer);
+        this._dockPositionClickResetTimer = null;
+      }
+      return;
+    }
+    this.openPopover = this.openPopover === "dockpos" ? null : "dockpos";
+    this.renderDockPopover();
   }
 
   cancelDockPositionDrag() {
@@ -6424,18 +6653,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this.dockPosBtn = posBtn;
     setIconWithFallback(posBtn, "move", 14);
     posBtn.addEventListener("pointerdown", (event) => this.beginDockPositionDrag(event));
-    posBtn.onclick = () => {
-      if (this._suppressDockPositionClick) {
-        this._suppressDockPositionClick = false;
-        if (this._dockPositionClickResetTimer) {
-          window.clearTimeout(this._dockPositionClickResetTimer);
-          this._dockPositionClickResetTimer = null;
-        }
-        return;
-      }
-      this.openPopover = this.openPopover === "dockpos" ? null : "dockpos";
-      this.renderDockPopover();
-    };
+    posBtn.onclick = () => this.handleDockPositionButtonClick();
 
     this.dockToolButtons = new Map();
     const makeMainBtn = (id, icon, label, title, onClick) => {
@@ -8287,8 +8505,11 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       const imgSig = `${pdfFile.path}|${pageNumber}|${cssW}|${cssH}|${dpr}|${imgVer}`;
       const inkSig = `${pdfFile.path}|${pageNumber}|${cssW}|${cssH}|${dpr}|${inkVer}|${dynamicFeel}|${tapeRevealed}`;
 
+      const inViewportRange = this.isPdfPageInViewportRange(pageEl, viewRect);
+
       // P4: スクロールコンテナから上下 1.5 画面分以上外れているページはリサイズ・描画をスキップ
-      if (!activeCanvas._isDrawing && !this.isPdfPageInViewportRange(pageEl, viewRect)) {
+      // v0.9.1 追補: 表示範囲外かつ直近・描画中・選択中でないページのみ active を 0×0 へ解放する
+      if (!activeCanvas._isDrawing && !inViewportRange) {
         if (
           imgCanvas._cssW !== cssW ||
           imgCanvas._cssH !== cssH ||
@@ -8304,6 +8525,22 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           canvas._renderSig !== inkSig
         ) {
           canvas._inkDirty = true;
+        }
+        const offscreenBacking = decidePdfLayerBacking({
+          isRecent: this._pdfRecentActive === activeCanvas,
+          isDrawing: !!activeCanvas._isDrawing,
+          hasSelection: !!canvas._pdfSelection,
+          inViewportRange: false,
+          targetW: Math.max(1, Math.round(cssW * dpr)),
+          targetH: Math.max(1, Math.round(cssH * dpr)),
+        });
+        if (
+          offscreenBacking.active[0] === 0 &&
+          offscreenBacking.active[1] === 0 &&
+          (activeCanvas.width > 0 || activeCanvas.height > 0) &&
+          canShrinkPdfCanvasBacking(activeCanvas, this.fingerScroll, this.pdfZoomSettleTimer)
+        ) {
+          ensureCanvasBacking(activeCanvas, 0, 0);
         }
         canvas._offscreenSkipped = true;
         continue;
@@ -8366,6 +8603,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         isRecent: this._pdfRecentActive === activeCanvas,
         isDrawing: !!activeCanvas._isDrawing,
         hasSelection: !!canvas._pdfSelection,
+        inViewportRange,
         targetW,
         targetH,
       });
@@ -8776,13 +9014,31 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
   }
 
-  // v0.9.0 柱A: ペン着地時に active（および必要なら ink）を同期確保し、直近1ページを入れ替える
+  isPdfActiveCanvasInViewportRange(activeCanvas) {
+    if (!activeCanvas || activeCanvas.isConnected === false) return false;
+    const pageEl = activeCanvas.closest?.(".page") || activeCanvas.parentElement || null;
+    if (!pageEl || pageEl.isConnected === false) return false;
+    const root = this.getActivePdfRoot?.() || null;
+    const scrollEl = root ? this.getPdfScrollContainer?.(root, pageEl) : null;
+    const viewRect =
+      scrollEl && this.isConfirmedPdfScrollContainer?.(scrollEl)
+        ? this.getPdfViewportRect?.(scrollEl)
+        : null;
+    return this.isPdfPageInViewportRange(pageEl, viewRect);
+  }
+
+  // v0.9.0 柱A / v0.9.1 追補: ペン着地時に active（および必要なら ink）を同期確保し、
+  // 表示範囲外かつ非使用の旧直近ページのみ 0×0 へ解放する
   activatePdfActiveCanvas(activeCanvas, { ensureInk = false } = {}) {
     if (!activeCanvas) return;
     const staticCanvas = activeCanvas._staticCanvas || null;
     const prev = this._pdfRecentActive;
     if (prev && prev !== activeCanvas) {
-      if (!prev._isDrawing && !prev._staticCanvas?._pdfSelection) {
+      if (
+        !prev._isDrawing &&
+        !prev._staticCanvas?._pdfSelection &&
+        !this.isPdfActiveCanvasInViewportRange(prev)
+      ) {
         ensureCanvasBacking(prev, 0, 0);
       }
     }
@@ -9326,17 +9582,17 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     activeCanvas.addEventListener("pointerdown", (e) => {
       if (!this.directWriteMode) {
-        this.lastHandlerDiag = "pdf:早期終了:編集OFF";
+        this.lastHandlerDiag = this.formatHandlerDiag("pdf", "早期終了:編集OFF", e);
         return;
       }
       if (activePointerId !== null) {
-        this.lastHandlerDiag = "pdf:早期終了:描画中ポインタあり";
+        this.lastHandlerDiag = this.formatHandlerDiag("pdf", "早期終了:描画中ポインタあり", e);
         return;
       }
 
       const info = getPageInfo();
       if (!info) {
-        this.lastHandlerDiag = "pdf:早期終了:ページ情報なし";
+        this.lastHandlerDiag = this.formatHandlerDiag("pdf", "早期終了:ページ情報なし", e);
         return;
       }
 
@@ -9357,7 +9613,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           hitPt.y * hHit
         );
         if (hit) {
-          this.lastHandlerDiag = "pdf:選択ボックス操作";
+          this.lastHandlerDiag = this.formatHandlerDiag("pdf", "選択ボックス操作", e);
           this.closeDockPopover();
           e.preventDefault();
           e.stopPropagation();
@@ -9414,7 +9670,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
 
       // v0.7.6: オートモードの指スクロール候補（引き受けたら描画処理へ進まない）
-      this.lastHandlerDiag = "pdf:claim到達";
+      this.lastHandlerDiag = this.formatHandlerDiag("pdf", "claim到達", e);
       if (this.fingerScroll?.claim(e, activeCanvas, "pdf", { strokeActive: activePointerId !== null })) {
         this.noteInkDiagDown(e, "PDF", false, "指スクロール候補（自動モード）");
         return;
@@ -10803,17 +11059,17 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     activeCanvas.addEventListener("pointerdown", (e) => {
       if (!this.directWriteMode) {
-        this.lastHandlerDiag = "md:早期終了:編集OFF";
+        this.lastHandlerDiag = this.formatHandlerDiag("md", "早期終了:編集OFF", e);
         return;
       }
       if (activePointerId !== null) {
-        this.lastHandlerDiag = "md:早期終了:描画中ポインタあり";
+        this.lastHandlerDiag = this.formatHandlerDiag("md", "早期終了:描画中ポインタあり", e);
         return;
       }
 
       const info = getMdInfo();
       if (!info) {
-        this.lastHandlerDiag = "md:早期終了:ページ情報なし";
+        this.lastHandlerDiag = this.formatHandlerDiag("md", "早期終了:ページ情報なし", e);
         return;
       }
 
@@ -10828,7 +11084,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           hitPt.yPx
         );
         if (hit) {
-          this.lastHandlerDiag = "md:選択ボックス操作";
+          this.lastHandlerDiag = this.formatHandlerDiag("md", "選択ボックス操作", e);
           this.closeDockPopover();
           e.preventDefault();
           e.stopPropagation();
@@ -10880,7 +11136,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       }
 
       // v0.7.6: オートモードの指スクロール候補（引き受けたら描画処理へ進まない）
-      this.lastHandlerDiag = "md:claim到達";
+      this.lastHandlerDiag = this.formatHandlerDiag("md", "claim到達", e);
       if (this.fingerScroll?.claim(e, activeCanvas, "md", { strokeActive: activePointerId !== null })) {
         this.noteInkDiagDown(e, "Markdown", false, "指スクロール候補（自動モード）");
         return;
