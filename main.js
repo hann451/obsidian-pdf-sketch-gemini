@@ -94,7 +94,38 @@ const DEFAULT_SETTINGS = {
   dockInkModeNoticeShown: false,
   dockTapeNoticeShown: false,
   uploadedPdfCache: {},
+  deviceMode: "auto",
 };
+
+const DEVICE_MODES = ["auto", "edit", "viewer"];
+const VIEWER_MIN_EDIT_SCREEN_PX = 600;
+
+function normalizeDeviceMode(value) {
+  return value === "edit" || value === "viewer" || value === "auto" ? value : "auto";
+}
+
+// v0.10.0: 端末モード解決（純関数）
+function resolveDeviceMode(setting, env) {
+  if (setting === "edit" || setting === "viewer") {
+    return setting;
+  }
+  const e = env && typeof env === "object" ? env : {};
+  const touchPoints = Number(e.maxTouchPoints);
+  if (!Number.isFinite(touchPoints) || touchPoints <= 0) {
+    return "viewer";
+  }
+  const rawDim = e.minScreenDimension;
+  const hasDim =
+    rawDim !== null &&
+    rawDim !== undefined &&
+    rawDim !== "" &&
+    Number.isFinite(Number(rawDim)) &&
+    Number(rawDim) > 0;
+  if (!hasDim) {
+    return "edit";
+  }
+  return Number(rawDim) >= VIEWER_MIN_EDIT_SCREEN_PX ? "edit" : "viewer";
+}
 
 const DOCK_POSITIONS = ["right", "bottom", "left", "top"];
 const DOCK_POSITION_LABELS = {
@@ -959,7 +990,7 @@ function get2dContext(canvas, desync = false) {
   return std;
 }
 
-// v0.9.0 柱A / v0.9.1 追補 / v0.9.4: PDF 直接書き込み 3 レイヤーの必要ビットマップ実寸判定（純関数）
+// v0.9.0 柱A / v0.9.1 追補 / v0.9.4 / v0.10.0: PDF 直接書き込み 3 レイヤーの必要ビットマップ実寸判定（純関数）
 function decidePdfLayerBacking({
   strokes = 0,
   texts = 0,
@@ -971,6 +1002,7 @@ function decidePdfLayerBacking({
   isCurrent = false,
   scrollBusy = false,
   stagedActive = PDF_ACTIVE_STAGED_BACKING,
+  viewer = false,
   targetW = 0,
   targetH = 0,
 } = {}) {
@@ -982,17 +1014,19 @@ function decidePdfLayerBacking({
   const imageCount = Array.isArray(images) ? images.length : Number(images) || 0;
   const needImg = valid && imageCount > 0;
   const needInk = valid && (strokeCount > 0 || textCount > 0);
-  const mustFullActive = valid && Boolean(isRecent || isDrawing || hasSelection);
   let active = [0, 0];
-  if (mustFullActive) {
-    active = [w, h];
-  } else if (valid && inViewportRange) {
-    if (scrollBusy) {
-      active = [PDF_ACTIVE_PLACEHOLDER_SIZE, PDF_ACTIVE_PLACEHOLDER_SIZE];
-    } else if (!stagedActive || isCurrent) {
+  if (!viewer) {
+    const mustFullActive = valid && Boolean(isRecent || isDrawing || hasSelection);
+    if (mustFullActive) {
       active = [w, h];
-    } else {
-      active = [PDF_ACTIVE_PLACEHOLDER_SIZE, PDF_ACTIVE_PLACEHOLDER_SIZE];
+    } else if (valid && inViewportRange) {
+      if (scrollBusy) {
+        active = [PDF_ACTIVE_PLACEHOLDER_SIZE, PDF_ACTIVE_PLACEHOLDER_SIZE];
+      } else if (!stagedActive || isCurrent) {
+        active = [w, h];
+      } else {
+        active = [PDF_ACTIVE_PLACEHOLDER_SIZE, PDF_ACTIVE_PLACEHOLDER_SIZE];
+      }
     }
   }
   return {
@@ -2384,6 +2418,7 @@ class FingerScrollController {
   }
 
   isAuto() {
+    if (this.plugin?.isViewerMode?.()) return false;
     return this.plugin.inkMode === "auto" && !!this.plugin.directWriteMode;
   }
 
@@ -3069,10 +3104,21 @@ class GoodNotesNotebookView extends TextFileView {
     this.docData = parsed;
     this.buildAndRender();
 
-    this.plugin.directWriteMode = true;
-    this.plugin.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
+    if (this.plugin?.isViewerMode?.()) {
+      this.plugin.directWriteMode = false;
+    } else {
+      this.plugin.directWriteMode = true;
+      this.plugin.onDrawIntent(); // v0.7.6: 描画意図のある操作（scroll のときだけ draw へ戻す。auto は維持）
+    }
     this.plugin.refreshDockUI();
     this.updateAllCanvasInteractivity();
+  }
+
+  requestSave() {
+    if (this.plugin?.isViewerMode?.()) return;
+    if (typeof super.requestSave === "function") {
+      super.requestSave();
+    }
   }
 
   clear() {
@@ -3116,6 +3162,8 @@ class GoodNotesNotebookView extends TextFileView {
     this.pageEls = [];
     this.clearSelectionUI();
 
+    const viewer = !!this.plugin?.isViewerMode?.();
+
     const topbar = root.createDiv({ cls: "gnote-topbar" });
     const titleWrap = topbar.createDiv({ cls: "gnote-topbar-title" });
     this.titleLabelEl = titleWrap.createSpan({
@@ -3127,28 +3175,30 @@ class GoodNotesNotebookView extends TextFileView {
     });
 
     const actions = topbar.createDiv({ cls: "gnote-topbar-actions" });
-    actions.createEl("button", { text: "用紙/テンプレ" }).onclick = () => {
-      new ChangePageTemplateModal(this.app, this.plugin, this).open();
-    };
-    actions.createEl("button", { text: "🖼 画像追加" }).onclick = () =>
-      this.plugin.openInsertImageFlow();
-    actions.createEl("button", { text: "📋 貼付" }).onclick = () =>
-      this.pasteClipboardToVisiblePage();
+    if (!viewer) {
+      actions.createEl("button", { text: "用紙/テンプレ" }).onclick = () => {
+        new ChangePageTemplateModal(this.app, this.plugin, this).open();
+      };
+      actions.createEl("button", { text: "🖼 画像追加" }).onclick = () =>
+        this.plugin.openInsertImageFlow();
+      actions.createEl("button", { text: "📋 貼付" }).onclick = () =>
+        this.pasteClipboardToVisiblePage();
 
-    const addPageBtn = actions.createEl("button", {
-      text: "＋ ページ追加",
-      cls: "mod-cta",
-    });
-    addPageBtn.onclick = () => this.appendPage({ scrollIntoView: true });
+      const addPageBtn = actions.createEl("button", {
+        text: "＋ ページ追加",
+        cls: "mod-cta",
+      });
+      addPageBtn.onclick = () => this.appendPage({ scrollIntoView: true });
 
-    actions.createEl("button", { text: "複製", attr: { title: "表示中ページを複製" } }).onclick =
-      () => this.duplicateCurrentPage();
-    actions.createEl("button", { text: "削除", attr: { title: "表示中ページを削除" } }).onclick =
-      () => this.deleteCurrentPage();
-    actions.createEl("button", { text: "↑", attr: { title: "表示中ページを前へ移動" } }).onclick =
-      () => this.moveCurrentPage(-1);
-    actions.createEl("button", { text: "↓", attr: { title: "表示中ページを後ろへ移動" } }).onclick =
-      () => this.moveCurrentPage(1);
+      actions.createEl("button", { text: "複製", attr: { title: "表示中ページを複製" } }).onclick =
+        () => this.duplicateCurrentPage();
+      actions.createEl("button", { text: "削除", attr: { title: "表示中ページを削除" } }).onclick =
+        () => this.deleteCurrentPage();
+      actions.createEl("button", { text: "↑", attr: { title: "表示中ページを前へ移動" } }).onclick =
+        () => this.moveCurrentPage(-1);
+      actions.createEl("button", { text: "↓", attr: { title: "表示中ページを後ろへ移動" } }).onclick =
+        () => this.moveCurrentPage(1);
+    }
     actions.createEl("button", {
       text: "PNG書出",
       attr: { title: "表示中ページをPNG画像として書き出す" },
@@ -3156,7 +3206,7 @@ class GoodNotesNotebookView extends TextFileView {
 
     const zoomOutBtn = actions.createEl("button", { text: "−", attr: { title: "縮小" } });
     const zoomResetBtn = actions.createEl("button", {
-      text: "100%",
+      text: `${Math.round((this.zoomScale || 1) * 100)}%`,
       attr: { title: "倍率リセット" },
     });
     const zoomInBtn = actions.createEl("button", { text: "＋", attr: { title: "拡大" } });
@@ -3177,12 +3227,15 @@ class GoodNotesNotebookView extends TextFileView {
     const pagesList = scrollEl.createDiv({ cls: "gnote-pages-list" });
     this.pagesListEl = pagesList;
 
-    const pullFooter = scrollEl.createDiv({
-      cls: "gnote-pull-footer",
-      text: "↑ 下端から引き上げて新規ページを追加（タップでも追加）",
-    });
+    let pullFooter = null;
+    if (!viewer) {
+      pullFooter = scrollEl.createDiv({
+        cls: "gnote-pull-footer",
+        text: "↑ 下端から引き上げて新規ページを追加（タップでも追加）",
+      });
+      pullFooter.onclick = () => this.appendPage({ scrollIntoView: true });
+    }
     this.pullFooterEl = pullFooter;
-    pullFooter.onclick = () => this.appendPage({ scrollIntoView: true });
 
     this.attachScrollGestures(scrollEl, pullFooter);
     this.rebuildPageElements();
@@ -3210,6 +3263,7 @@ class GoodNotesNotebookView extends TextFileView {
     const resetPullUI = () => {
       pullTracking = false;
       pullReady = false;
+      if (!pullFooter) return;
       pullFooter.removeClass("is-ready");
       pullFooter.style.transform = "";
       pullFooter.setText("↑ 下端から引き上げて新規ページを追加（タップでも追加）");
@@ -3265,6 +3319,7 @@ class GoodNotesNotebookView extends TextFileView {
           resetPullUI();
           return;
         }
+        if (!pullFooter || this.plugin?.isViewerMode?.()) return;
         if (e.touches.length !== 1 || this.isPinching) return;
         const t = e.touches[0];
         if (this.plugin.directWriteMode) {
@@ -3329,7 +3384,7 @@ class GoodNotesNotebookView extends TextFileView {
           }
           return;
         }
-        if (!pullTracking || e.touches.length !== 1) return;
+        if (!pullFooter || !pullTracking || e.touches.length !== 1) return;
         const t = e.touches[0];
         const pullDelta = pullStartY - t.clientY;
         if (pullDelta > 10) {
@@ -3367,7 +3422,7 @@ class GoodNotesNotebookView extends TextFileView {
       if (pullTracking && e.touches.length === 0) {
         const shouldAdd = pullReady;
         resetPullUI();
-        if (shouldAdd) {
+        if (shouldAdd && pullFooter && !this.plugin?.isViewerMode?.()) {
           this.appendPage({ scrollIntoView: true });
         }
       }
@@ -4139,11 +4194,13 @@ class GoodNotesNotebookView extends TextFileView {
   }
 
   async pasteClipboardToVisiblePage() {
+    if (this.plugin?.isViewerMode?.()) return;
     const idx = this.getVisiblePageIndex();
     await this.pasteClipboardToPage(idx, 0.15, 0.15);
   }
 
   async pasteClipboardToPage(pageIndex, offsetX = 0.15, offsetY = 0.15) {
+    if (this.plugin?.isViewerMode?.()) return;
     const clip = this.plugin.lassoClipboard;
     if (!clip) {
       new Notice("クリップボードが空です（投げ縄または切り抜きでコピーしてください）");
@@ -4211,6 +4268,7 @@ class GoodNotesNotebookView extends TextFileView {
   }
 
   async insertImageFileOnPage(imgFile, targetPageIdx = null) {
+    if (this.plugin?.isViewerMode?.()) return;
     if (!this.docData || !this.docData.pages.length) return;
     const pageIndex =
       typeof targetPageIdx === "number" ? targetPageIdx : this.getVisiblePageIndex();
@@ -5062,6 +5120,7 @@ class GoodNotesNotebookView extends TextFileView {
   }
 
   async duplicateCurrentPage() {
+    if (this.plugin?.isViewerMode?.()) return;
     if (!this.docData || !this.docData.pages.length) return;
     const idx = this.getVisiblePageIndex();
     const src = this.docData.pages[idx];
@@ -5087,6 +5146,7 @@ class GoodNotesNotebookView extends TextFileView {
   }
 
   async deleteCurrentPage() {
+    if (this.plugin?.isViewerMode?.()) return;
     if (!this.docData) return;
     if (this.docData.pages.length <= 1) {
       new Notice("最後の1ページは削除できません。");
@@ -5105,6 +5165,7 @@ class GoodNotesNotebookView extends TextFileView {
   }
 
   async moveCurrentPage(delta) {
+    if (this.plugin?.isViewerMode?.()) return;
     if (!this.docData || this.docData.pages.length < 2) {
       new Notice("移動できるページがありません。");
       return;
@@ -5179,6 +5240,7 @@ class GoodNotesNotebookView extends TextFileView {
   }
 
   async appendPage({ scrollIntoView = true } = {}) {
+    if (this.plugin?.isViewerMode?.()) return;
     if (!this.docData) return;
     const now = Date.now();
     if (now - this.lastAppendAt < 600) return;
@@ -5216,6 +5278,7 @@ class GoodNotesNotebookView extends TextFileView {
   }
 
   async applyTemplateToNotebook({ paperType, templatePath, landscape }) {
+    if (this.plugin?.isViewerMode?.()) return;
     if (!this.docData) return;
     this.docData.paperType = paperType;
     this.docData.templatePath = templatePath || "";
@@ -5652,6 +5715,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
 
     // GoodNotes風 ツール状態
     this.dockEl = null;
+    this.viewerModeBtnEl = null;
     this.dockPosBtn = null;
     this.dockMainEl = null;
     this._dockResizeObserver = null;
@@ -5710,6 +5774,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     this.pdfInkVersions = new Map();
     this.mdInkCache = new Map();
     this.saveTimers = new Map();
+    this._saveTimerFiles = new Map();
     this.directUndoStack = [];
     this.directRedoStack = [];
     this.mdUndoStack = [];
@@ -5772,9 +5837,17 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       name: "描画診断 (PDFに書けない時)",
       callback: () => this.diagnosePdfInkDrawing(),
     });
+    this.addCommand({
+      id: "toggle-device-mode",
+      name: "閲覧専用モードを切り替え（端末ごと）",
+      callback: () => {
+        void this.toggleDeviceMode();
+      },
+    });
 
     this.addSettingTab(new PdfSketchSettingTab(this.app, this));
     this.createRightDock();
+    this.createViewerModeButton();
     this.setupDockOverlayWatcher();
 
     this.registerEvent(
@@ -5791,6 +5864,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     );
 
     this.onWindowResize = () => {
+      this.refreshDockUI();
       this.applyDockPosition({ renderPopover: false });
       this.scheduleDockPositionReapply();
       this.scheduleInkSync();
@@ -5896,6 +5970,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       window.clearTimeout(timer);
     }
     this.saveTimers.clear();
+    this._saveTimerFiles?.clear?.();
 
     document
       .querySelectorAll(
@@ -5905,6 +5980,10 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     if (this.dockEl) {
       this.dockEl.remove();
       this.dockEl = null;
+    }
+    if (this.viewerModeBtnEl) {
+      this.viewerModeBtnEl.remove();
+      this.viewerModeBtnEl = null;
     }
     this.dockMainEl = null;
     this.dockPosBtn = null;
@@ -6051,6 +6130,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   }
 
   handleDocumentPdfPointerDown(e) {
+    if (this.isViewerMode()) return;
     const target = e?.target;
     if (!this.isPdfDirectActiveCanvas(target)) return;
     const boundBefore = !!target._inkBound;
@@ -6493,8 +6573,13 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
             maxActiveMpx: scrollDiagRaw.maxActivePixels / 1e6,
           }
         : null;
+    const deviceModeSetting = this.getDeviceModeSetting();
+    const deviceModeResolved = this.getDeviceMode();
+    const deviceModeLine = `端末モード: ${deviceModeResolved} (設定:${deviceModeSetting})`;
     const summary = {
       kind,
+      deviceModeSetting,
+      deviceModeResolved,
       directWriteMode: this.directWriteMode,
       inputMode: mode,
       tool: this.directPenTool,
@@ -6564,7 +6649,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       ? `pointer-events:${primary.computedPointerEvents} / touch-action:${primary.computedTouchAction} / bound:${primary.inkBound}`
       : "active canvas なし";
     new Notice(
-      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\nactive canvas: 要素${canvases.length}枚/フル${activeFullCount}枚+仮${activePlaceholderCount}枚 (${firstMsg})\ncanvas: ${canvasLine}\n${scrollSyncLine}\n${centerHitDiag.line}\n${detailCopyStatus}\nモード: ${(INK_MODE_LABEL[this.inkMode] || this.inkMode)}\nコントローラ: ${fsStateLine}\n${fsRecoveryLine}\n指スクロール: ${this.fingerScroll?.lastClaimDiag || "(未記録)"}\nスクロール結果: ${this.fingerScroll?.lastScrollSessionDiag || "(未記録)"}\n直近タッチ: ${this.fingerScroll?.lastPointerDownDiag || "(未記録)"}\nPDF委譲: ${this.lastPdfCaptureDiag || "(未到達)"}\nハンドラ: ${this.lastHandlerDiag || "(未到達)"}\n${dockDragLine}\n${dockPosLogLine}\n${inkLine}`,
+      `描画診断\n対象: ${kind} | 編集: ${this.directWriteMode ? "ON" : "OFF"} | 入力: ${mode}\n${deviceModeLine}\nactive canvas: 要素${canvases.length}枚/フル${activeFullCount}枚+仮${activePlaceholderCount}枚 (${firstMsg})\ncanvas: ${canvasLine}\n${scrollSyncLine}\n${centerHitDiag.line}\n${detailCopyStatus}\nモード: ${(INK_MODE_LABEL[this.inkMode] || this.inkMode)}\nコントローラ: ${fsStateLine}\n${fsRecoveryLine}\n指スクロール: ${this.fingerScroll?.lastClaimDiag || "(未記録)"}\nスクロール結果: ${this.fingerScroll?.lastScrollSessionDiag || "(未記録)"}\n直近タッチ: ${this.fingerScroll?.lastPointerDownDiag || "(未記録)"}\nPDF委譲: ${this.lastPdfCaptureDiag || "(未到達)"}\nハンドラ: ${this.lastHandlerDiag || "(未到達)"}\n${dockDragLine}\n${dockPosLogLine}\n${inkLine}`,
       15000
     );
   }
@@ -6743,6 +6828,10 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   }
 
   openInsertImageFlow() {
+    if (this.isViewerMode()) {
+      new Notice("閲覧専用モードです。隅のボタンかコマンドで編集に切り替えてください。");
+      return;
+    }
     const kind = this.getActiveTargetKind();
     if (!kind) {
       new Notice("先にPDF・手書きノート・またはMarkdownノートを開いてください。");
@@ -6817,8 +6906,13 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   // GoodNotes風 右側ドック＆広いポップオーバー（ペン・消しゴム分離・マイセット）
   // =========================================================================
   getActiveGoodNotesView() {
-    const leaf = this.app.workspace.activeLeaf;
-    if (leaf && leaf.view && leaf.view.getViewType() === VIEW_TYPE_GOODNOTES) {
+    const leaf = this.app?.workspace?.activeLeaf;
+    if (
+      leaf &&
+      leaf.view &&
+      typeof leaf.view.getViewType === "function" &&
+      leaf.view.getViewType() === VIEW_TYPE_GOODNOTES
+    ) {
       return leaf.view;
     }
     return null;
@@ -7500,6 +7594,9 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   setDockOverlayHidden(hidden) {
     this._dockOverlayHidden = !!hidden;
     if (this.dockEl) this.dockEl.toggleClass("is-overlay-hidden", this._dockOverlayHidden);
+    if (this.viewerModeBtnEl) {
+      this.viewerModeBtnEl.toggleClass("is-overlay-hidden", this._dockOverlayHidden);
+    }
     if (this._dockOverlayHidden && this.openPopover !== null) {
       this.openPopover = null;
       this.renderDockPopover();
@@ -8522,8 +8619,231 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     }
   }
 
+  // =========================================================================
+  // v0.10.0: 閲覧専用モード（端末モード判定・隅ボタン・切替・保留保存フラッシュ）
+  // =========================================================================
+  getDeviceEnv() {
+    const nav = typeof navigator !== "undefined" ? navigator : null;
+    const maxTouchPoints =
+      nav && nav.maxTouchPoints !== undefined && nav.maxTouchPoints !== null
+        ? Number(nav.maxTouchPoints)
+        : 0;
+    const win = typeof window !== "undefined" ? window : null;
+    const scr =
+      (win && win.screen) || (typeof screen !== "undefined" ? screen : null);
+    let minScreenDimension;
+    if (
+      scr &&
+      Number.isFinite(scr.width) &&
+      Number.isFinite(scr.height) &&
+      scr.width > 0 &&
+      scr.height > 0
+    ) {
+      minScreenDimension = Math.min(scr.width, scr.height);
+    } else if (
+      win &&
+      Number.isFinite(win.innerWidth) &&
+      Number.isFinite(win.innerHeight) &&
+      win.innerWidth > 0 &&
+      win.innerHeight > 0
+    ) {
+      minScreenDimension = Math.min(win.innerWidth, win.innerHeight);
+    }
+    return { maxTouchPoints, minScreenDimension };
+  }
+
+  getDeviceModeSetting() {
+    return normalizeDeviceMode(this.settings?.deviceMode);
+  }
+
+  getDeviceMode() {
+    const raw = this.settings?.deviceMode;
+    // loadSettings() 未実行の既存単体テスト互換フォールバック（実環境では loadSettings が必ず "auto" 等を代入）
+    if (raw === undefined) return "edit";
+    return resolveDeviceMode(raw, this.getDeviceEnv());
+  }
+
+  isViewerMode() {
+    return this.getDeviceMode() === "viewer";
+  }
+
+  createViewerModeButton() {
+    if (this.viewerModeBtnEl) {
+      this.viewerModeBtnEl.remove();
+      this.viewerModeBtnEl = null;
+    }
+    if (
+      typeof document === "undefined" ||
+      !document.body ||
+      typeof document.body.createEl !== "function"
+    ) {
+      return;
+    }
+    const btn = document.body.createEl("button", {
+      cls: "pdf-sketch-viewer-corner-btn is-hidden",
+      attr: {
+        type: "button",
+        "aria-label": "閲覧専用モードを切り替え",
+      },
+    });
+    btn.addEventListener("pointerdown", (e) => {
+      e.stopPropagation();
+    });
+    btn.onclick = (e) => {
+      e?.stopPropagation?.();
+      void this.toggleDeviceMode();
+    };
+    this.viewerModeBtnEl = btn;
+    this.refreshViewerModeButton();
+  }
+
+  refreshViewerModeButton() {
+    const btn = this.viewerModeBtnEl;
+    if (!btn) return;
+    const kind =
+      typeof this.getActiveTargetKind === "function" ? this.getActiveTargetKind() : null;
+    const supported = kind === "pdf" || kind === "md" || kind === "goodnotes";
+    const viewer = this.isViewerMode();
+    const label = viewer ? "閲覧中" : "編集可";
+    const title = viewer
+      ? "閲覧専用モード（閲覧中・タップで編集可へ切替）"
+      : "編集可（タップで閲覧専用モードへ切替）";
+    if (btn._pskText !== label) {
+      btn._pskText = label;
+      if (typeof btn.setText === "function") btn.setText(label);
+      else btn.textContent = label;
+    }
+    if (btn._pskTitle !== title) {
+      btn._pskTitle = title;
+      btn.setAttribute?.("title", title);
+      btn.setAttribute?.("aria-label", title);
+    }
+    btn.toggleClass?.("is-hidden", !supported);
+    btn.toggleClass?.("is-viewer", viewer);
+    btn.toggleClass?.("is-edit", !viewer);
+    btn.toggleClass?.("is-overlay-hidden", !!this._dockOverlayHidden);
+  }
+
+  async flushPendingInkSaves() {
+    if (!this.saveTimers || this.saveTimers.size === 0) return;
+    for (let pass = 0; pass < 3 && this.saveTimers.size > 0; pass++) {
+      const entries = Array.from(this.saveTimers.entries());
+      for (const [key, timer] of entries) {
+        window.clearTimeout(timer);
+        this.saveTimers.delete(key);
+        const savedFile = this._saveTimerFiles?.get(key) || null;
+        this._saveTimerFiles?.delete(key);
+        if (key.startsWith("pdf::")) {
+          const filePath = key.slice(5);
+          const pdfFile =
+            savedFile ||
+            this.app?.vault?.getAbstractFileByPath?.(filePath) ||
+            (this.inkCache?.has(filePath) ? { path: filePath } : null);
+          if (pdfFile) {
+            try {
+              await this.saveInkDataNow(pdfFile, { skipVersionBump: true });
+            } catch (err) {
+              console.error("[pdf-sketch-gemini] flushPendingInkSaves pdf error:", err);
+            }
+          }
+        } else if (key.startsWith("md::")) {
+          const filePath = key.slice(4);
+          const mdFile =
+            savedFile ||
+            this.app?.vault?.getAbstractFileByPath?.(filePath) ||
+            (this.mdInkCache?.has(filePath) ? { path: filePath } : null);
+          if (mdFile) {
+            try {
+              await this.saveMdInkDataNow(mdFile);
+            } catch (err) {
+              console.error("[pdf-sketch-gemini] flushPendingInkSaves md error:", err);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  async setDeviceMode(nextSetting, { notify = false } = {}) {
+    const normalized = normalizeDeviceMode(nextSetting);
+    const wasViewer = this.isViewerMode();
+    const willBeViewer = resolveDeviceMode(normalized, this.getDeviceEnv()) === "viewer";
+
+    if (willBeViewer) {
+      this.directWriteMode = false;
+      this.openPopover = null;
+      this.fingerScroll?.onModeChange?.();
+    }
+
+    // edit -> viewer 切替時は、新規描画・新規保存タイマーを止めた後、
+    // viewer 判定が変わる前に保留中の保存（PDF/MD・GoodNotes）を即時フラッシュして await する
+    if (!wasViewer && willBeViewer) {
+      await this.flushPendingInkSaves();
+      const gView =
+        typeof this.getActiveGoodNotesView === "function"
+          ? this.getActiveGoodNotesView()
+          : null;
+      if (gView && typeof gView.save === "function") {
+        try {
+          await gView.save();
+        } catch (_) {}
+      }
+    }
+
+    if (!this.settings) this.settings = {};
+    this.settings.deviceMode = normalized;
+
+    await this.saveSettings();
+
+    this.refreshDockUI();
+    this.updateAllInkCanvasInteractivity();
+    this.scheduleInkSync();
+
+    const activeGView =
+      typeof this.getActiveGoodNotesView === "function"
+        ? this.getActiveGoodNotesView()
+        : null;
+    if (activeGView && activeGView.docData && typeof activeGView.buildAndRender === "function") {
+      activeGView.buildAndRender();
+      if (typeof activeGView.updateAllCanvasInteractivity === "function") {
+        activeGView.updateAllCanvasInteractivity();
+      }
+    }
+
+    if (notify) {
+      new Notice(
+        willBeViewer
+          ? "閲覧専用モードに切り替えました（この端末のみ）"
+          : "編集モードに切り替えました（この端末のみ）",
+        2200
+      );
+    }
+  }
+
+  async toggleDeviceMode() {
+    const next = this.isViewerMode() ? "edit" : "viewer";
+    await this.setDeviceMode(next, { notify: true });
+  }
+
   refreshDockUI() {
+    const viewer = this.isViewerMode();
+    if (viewer && this.directWriteMode) {
+      this.directWriteMode = false;
+    }
+    this.refreshViewerModeButton();
     if (!this.dockEl) return;
+    this.dockEl.toggleClass("is-viewer-hidden", viewer);
+    if (viewer) {
+      if (this.openPopover !== null) {
+        this.openPopover = null;
+        this.renderDockPopover();
+      }
+      if (this.inkMode === "scroll") {
+        this.inkMode = "auto";
+        this.fingerScroll?.onModeChange();
+      }
+      return;
+    }
     const kind = this.getActiveTargetKind();
     const supported = kind === "goodnotes" || kind === "pdf" || kind === "md";
 
@@ -8671,6 +8991,15 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   }
 
   toggleDirectWriteMode(forceState = null) {
+    if (this.isViewerMode()) {
+      this.directWriteMode = false;
+      if (forceState !== false) {
+        new Notice("閲覧専用モードです。隅のボタンかコマンドで編集に切り替えてください。");
+      }
+      this.refreshDockUI();
+      this.updateAllInkCanvasInteractivity();
+      return;
+    }
     const kind = this.getActiveTargetKind();
     if (!kind) {
       new Notice("先にPDF・手書きノート・またはMarkdownノートを開いてください。");
@@ -9361,6 +9690,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   }
 
   scheduleSaveInk(pdfFile, { ink = true, images = true, skipVersionBump = false } = {}) {
+    if (this.isViewerMode()) return;
     if (!pdfFile) return;
     if (!skipVersionBump) {
       this.bumpPdfInkVersion(pdfFile, { ink, images });
@@ -9369,14 +9699,18 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     if (this.saveTimers.has(key)) {
       window.clearTimeout(this.saveTimers.get(key));
     }
+    if (!this._saveTimerFiles) this._saveTimerFiles = new Map();
+    this._saveTimerFiles.set(key, pdfFile);
     const timer = window.setTimeout(async () => {
       this.saveTimers.delete(key);
+      this._saveTimerFiles?.delete(key);
       await this.saveInkDataNow(pdfFile, { skipVersionBump: true });
     }, 600);
     this.saveTimers.set(key, timer);
   }
 
   async saveInkDataNow(pdfFile, { skipVersionBump = false } = {}) {
+    if (this.isViewerMode()) return;
     if (!pdfFile) return;
     if (!skipVersionBump) {
       this.bumpPdfInkVersion(pdfFile);
@@ -9752,6 +10086,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       this._pdfRecentActive = null;
     }
 
+    const viewer = this.isViewerMode();
     const renderQueue = [];
     let frameActiveFullCount = 0;
     let frameActiveFullPixels = 0;
@@ -9773,7 +10108,74 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       const cssH = pageEl.clientHeight;
       if (cssW < 20 || cssH < 20) continue;
 
+      const pageImages = inkData.pageImages?.[pageNumber] || [];
+      const pageStrokes = inkData.pages?.[pageNumber] || [];
+      const pageTexts = inkData.texts?.[pageNumber] || [];
+      const hasPageContent =
+        pageStrokes.length > 0 || pageTexts.length > 0 || pageImages.length > 0;
+
       let imgCanvas = pageEl.querySelector("canvas.pdf-direct-img-canvas");
+      let canvas = pageEl.querySelector("canvas.pdf-direct-ink-canvas");
+      let activeCanvas = pageEl.querySelector("canvas.pdf-direct-active-canvas");
+
+      // v0.10.0: 閲覧専用モードでは空ページに canvas 要素を新規作成しない。既存 canvas がある空ページは backing を 0 に落とす。
+      if (viewer && !hasPageContent) {
+        if (!imgCanvas && !canvas && !activeCanvas) {
+          continue;
+        }
+        if (canvas) {
+          canvas._pdfFile = pdfFile;
+          canvas._pageNumber = pageNumber;
+          if (canvas._pdfSelection) canvas._pdfSelection = null;
+          if (canvas._selBarEl) {
+            canvas._selBarEl.remove();
+            canvas._selBarEl = null;
+          }
+        }
+        if (imgCanvas) {
+          imgCanvas._pdfFile = pdfFile;
+          imgCanvas._pageNumber = pageNumber;
+        }
+        if (activeCanvas) {
+          if (this._pdfRecentActive === activeCanvas && !activeCanvas._isDrawing) {
+            this._pdfRecentActive = null;
+          }
+          this.applyCanvasInteractivity(activeCanvas);
+        }
+        const allowEmptyShrink = canShrinkPdfCanvasBacking(
+          activeCanvas,
+          this.fingerScroll,
+          this.pdfZoomSettleTimer,
+          scrollBusy
+        );
+        if (allowEmptyShrink) {
+          if (activeCanvas && (activeCanvas.width > 0 || activeCanvas.height > 0)) {
+            ensureCanvasBacking(activeCanvas, 0, 0);
+          }
+          if (canvas && (canvas.width > 0 || canvas.height > 0)) {
+            ensureCanvasBacking(canvas, 0, 0);
+            canvas._inkDirty = true;
+            canvas._renderSig = null;
+          }
+          if (imgCanvas && (imgCanvas.width > 0 || imgCanvas.height > 0)) {
+            ensureCanvasBacking(imgCanvas, 0, 0);
+            imgCanvas._inkDirty = true;
+            imgCanvas._renderSig = null;
+          }
+        }
+        if (
+          !this.pdfZoomSettleTimer &&
+          canvas &&
+          activeCanvas &&
+          imgCanvas &&
+          this.hasPdfOverlayZoomTransform(canvas, activeCanvas, imgCanvas)
+        ) {
+          this.clearPdfOverlayZoomTransform(canvas, activeCanvas, imgCanvas);
+        }
+        trackActiveSample(activeCanvas);
+        continue;
+      }
+
       if (!imgCanvas) {
         imgCanvas = document.createElement("canvas");
         imgCanvas.className = "pdf-direct-img-canvas";
@@ -9782,7 +10184,6 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         pageEl.appendChild(imgCanvas);
       }
 
-      let canvas = pageEl.querySelector("canvas.pdf-direct-ink-canvas");
       if (!canvas) {
         canvas = document.createElement("canvas");
         canvas.className = "pdf-direct-ink-canvas";
@@ -9791,7 +10192,6 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         pageEl.appendChild(canvas);
       }
 
-      let activeCanvas = pageEl.querySelector("canvas.pdf-direct-active-canvas");
       if (!activeCanvas) {
         activeCanvas = document.createElement("canvas");
         activeCanvas.className = "pdf-direct-active-canvas";
@@ -9800,11 +10200,13 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         pageEl.appendChild(activeCanvas);
         canvas._activeCanvas = activeCanvas;
         activeCanvas._staticCanvas = canvas;
-        this.bindDirectInkEvents(canvas, activeCanvas);
+        if (!viewer) {
+          this.bindDirectInkEvents(canvas, activeCanvas);
+        }
       } else {
         canvas._activeCanvas = activeCanvas;
         activeCanvas._staticCanvas = canvas;
-        if (!activeCanvas._inkBound) {
+        if (!viewer && !activeCanvas._inkBound) {
           this.bindDirectInkEvents(canvas, activeCanvas);
         }
       }
@@ -9874,21 +10276,36 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
           inViewportRange: false,
           isCurrent: false,
           scrollBusy,
+          viewer,
           targetW: Math.max(1, Math.round(cssW * dpr)),
           targetH: Math.max(1, Math.round(cssH * dpr)),
         });
+        const allowOffscreenShrink = canShrinkPdfCanvasBacking(
+          activeCanvas,
+          this.fingerScroll,
+          this.pdfZoomSettleTimer,
+          scrollBusy
+        );
         if (
           offscreenBacking.active[0] === 0 &&
           offscreenBacking.active[1] === 0 &&
           (activeCanvas.width > 0 || activeCanvas.height > 0) &&
-          canShrinkPdfCanvasBacking(
-            activeCanvas,
-            this.fingerScroll,
-            this.pdfZoomSettleTimer,
-            scrollBusy
-          )
+          allowOffscreenShrink
         ) {
           ensureCanvasBacking(activeCanvas, 0, 0);
+        }
+        // v0.10.0: 閲覧専用モードの画面外ページは ink/img canvas の backing も解放する（復帰時に再描画）
+        if (viewer && allowOffscreenShrink) {
+          if (canvas.width > 0 || canvas.height > 0) {
+            ensureCanvasBacking(canvas, 0, 0);
+            canvas._inkDirty = true;
+            canvas._renderSig = null;
+          }
+          if (imgCanvas.width > 0 || imgCanvas.height > 0) {
+            ensureCanvasBacking(imgCanvas, 0, 0);
+            imgCanvas._inkDirty = true;
+            imgCanvas._renderSig = null;
+          }
         }
         if (
           !this.pdfZoomSettleTimer &&
@@ -9987,9 +10404,6 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         this.clearPdfOverlayZoomTransform(canvas, activeCanvas, imgCanvas);
       }
 
-      const pageImages = inkData.pageImages?.[pageNumber] || [];
-      const pageStrokes = inkData.pages?.[pageNumber] || [];
-      const pageTexts = inkData.texts?.[pageNumber] || [];
       const targetW = Math.max(1, Math.round(cssW * dpr));
       const targetH = Math.max(1, Math.round(cssH * dpr));
       const isCurrent = pageEl === currentPageEl;
@@ -10003,6 +10417,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
         inViewportRange,
         isCurrent,
         scrollBusy,
+        viewer,
         targetW,
         targetH,
       });
@@ -10365,6 +10780,14 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   //  閲覧モード / 編集×スクロールモード: pointer-events:none + touch-action:auto（下層のネイティブスクロールへ透過）
   //  編集×描画モード: pointer-events:auto + touch-action:none（従来動作）
   getCanvasInteractivity() {
+    if (this.isViewerMode()) {
+      return {
+        mode: this.inkMode,
+        writing: false,
+        pointerEvents: "none",
+        touchAction: "auto",
+      };
+    }
     // v0.7.6: auto と draw は pointer-events:auto + touch-action:none、scroll は none + auto
     const writing = !!this.directWriteMode && this.inkMode !== "scroll";
     return {
@@ -11925,18 +12348,25 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   }
 
   scheduleSaveMdInk(mdFile) {
+    if (this.isViewerMode()) return;
+    if (!mdFile) return;
     const key = `md::${mdFile.path}`;
     if (this.saveTimers.has(key)) {
       window.clearTimeout(this.saveTimers.get(key));
     }
+    if (!this._saveTimerFiles) this._saveTimerFiles = new Map();
+    this._saveTimerFiles.set(key, mdFile);
     const timer = window.setTimeout(async () => {
       this.saveTimers.delete(key);
+      this._saveTimerFiles?.delete(key);
       await this.saveMdInkDataNow(mdFile);
     }, 600);
     this.saveTimers.set(key, timer);
   }
 
   async saveMdInkDataNow(mdFile) {
+    if (this.isViewerMode()) return;
+    if (!mdFile) return;
     const data = this.mdInkCache.get(mdFile.path);
     if (!data) return;
 
@@ -12047,33 +12477,42 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
       this.mdResizeObserver.observe(host);
     }
 
+    const viewer = this.isViewerMode();
     const inkData = await this.loadMdInkData(mdFile);
+    const hasMdContent =
+      (Array.isArray(inkData.strokes) && inkData.strokes.length > 0) ||
+      (Array.isArray(inkData.images) && inkData.images.length > 0);
     let imgCanvas = host.querySelector("canvas.md-direct-img-canvas");
+    let canvas = host.querySelector("canvas.md-direct-ink-canvas");
+    let activeCanvas = host.querySelector("canvas.md-direct-active-canvas");
+    if (viewer && !hasMdContent && !imgCanvas && !canvas && !activeCanvas) {
+      return;
+    }
     if (!imgCanvas) {
       imgCanvas = document.createElement("canvas");
       imgCanvas.className = "md-direct-img-canvas";
       host.appendChild(imgCanvas);
     }
 
-    let canvas = host.querySelector("canvas.md-direct-ink-canvas");
     if (!canvas) {
       canvas = document.createElement("canvas");
       canvas.className = "md-direct-ink-canvas";
       host.appendChild(canvas);
     }
 
-    let activeCanvas = host.querySelector("canvas.md-direct-active-canvas");
     if (!activeCanvas) {
       activeCanvas = document.createElement("canvas");
       activeCanvas.className = "md-direct-active-canvas";
       host.appendChild(activeCanvas);
       canvas._activeCanvas = activeCanvas;
       activeCanvas._staticCanvas = canvas;
-      this.bindMdInkEvents(canvas, activeCanvas);
+      if (!viewer) {
+        this.bindMdInkEvents(canvas, activeCanvas);
+      }
     } else {
       canvas._activeCanvas = activeCanvas;
       activeCanvas._staticCanvas = canvas;
-      if (!activeCanvas._inkBound) {
+      if (!viewer && !activeCanvas._inkBound) {
         this.bindMdInkEvents(canvas, activeCanvas);
       }
     }
@@ -13775,6 +14214,10 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   // 新規ノート作成（GoodNotes風 .handnote / 固定 A4 PDF / テンプレート）
   // =========================================================================
   openCreateA4Modal() {
+    if (this.isViewerMode()) {
+      new Notice("閲覧専用モードです。隅のボタンかコマンドで編集に切り替えてください。");
+      return;
+    }
     new CreateA4NoteModal(this.app, this).open();
   }
 
@@ -14009,6 +14452,10 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
   // 範囲選択（四角 ＆ 投げ縄切り取り）→ 無限ホワイトボード → Gemini 質問・保存
   // =========================================================================
   startAreaSelection() {
+    if (this.isViewerMode()) {
+      new Notice("閲覧専用モードです。隅のボタンかコマンドで編集に切り替えてください。");
+      return;
+    }
     const activeFile = this.app.workspace.getActiveFile();
     const kind = this.getActiveTargetKind();
     if (!activeFile || !kind) {
@@ -15628,6 +16075,7 @@ module.exports = class PdfSketchGeminiPlugin extends Plugin {
     for (const p of DOCK_POSITIONS) {
       this.settings.dockCollapseOpposite[p] = rawOpp[p] === true;
     }
+    this.settings.deviceMode = normalizeDeviceMode(this.settings.deviceMode);
   }
 
   async saveSettings() {
@@ -15679,6 +16127,7 @@ module.exports.THUMB_MAX_AREA_PX2 = THUMB_MAX_AREA_PX2;
 module.exports.THUMB_MOVE_START_PX = THUMB_MOVE_START_PX;
 module.exports.classifyTouchSize = classifyTouchSize;
 module.exports.createCoalescedRenderer = createCoalescedRenderer;
+module.exports.resolveDeviceMode = resolveDeviceMode;
 
 // ===========================================================================
 // Vault 内テンプレート選択モーダル（PDF・画像）
@@ -16195,6 +16644,26 @@ class PdfSketchSettingTab extends PluginSettingTab {
 
     // ===== 1. ペンと入力 =====
     addHeading("ペンと入力");
+
+    new Setting(containerEl)
+      .setName("端末モード")
+      .setDesc(
+        "設定は端末ごとに保存されます。iPadは編集、PC・iPhoneは閲覧専用がおすすめです（閲覧専用ではドック非表示・保存無効・軽量表示になります）"
+      )
+      .addDropdown((dd) => {
+        dd.addOption("auto", "自動判定（既定）");
+        dd.addOption("edit", "常に編集");
+        dd.addOption("viewer", "常に閲覧専用");
+        dd.setValue(this.plugin.getDeviceModeSetting());
+        dd.onChange(async (value) => {
+          if (this._saveDebounceTimer !== null) {
+            window.clearTimeout(this._saveDebounceTimer);
+            this._saveDebounceTimer = null;
+          }
+          this._saveDirty = false;
+          await this.plugin.setDeviceMode(value);
+        });
+      });
 
     new Setting(containerEl)
       .setName("入力方式（スタイラス / タッチ判定）")
